@@ -338,12 +338,16 @@ def ai(payload):
 
 def guard_legacy():
     # The first launcher released its lock before main(). Do not race it.
+    # This port guard is for the Windows desktop only. Cloud containers are
+    # isolated and already protected by storage.exclusive('atlas').
+    if os.name != 'nt':
+        return
     import socket
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
         try:probe.bind(('127.0.0.1',8787))
         except OSError as exc:
-            if exc.winerror in (10048,10013):
+            if getattr(exc,'winerror',None) in (10048,10013):
                 raise SystemExit('8787 kullanimda veya engelli. Ikinci Atlas baslatilmadi.') from exc
             raise
     p=Path('runtime/atlas.json')
