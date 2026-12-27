@@ -53,7 +53,18 @@ def economic(d,now):
     return f"USDT dominansı RSI {v:.1f} · "+('yüksek, LONG için ters risk' if v>=70 else 'düşük, SHORT için ters risk' if v<=30 else 'nötr bölge')
 
 def optional_context(r,now):
-    try:return notes.contextual(r,now)
+    try:
+        base=notes.contextual(r,now)
+        facts=[base]
+        history=r.get('history180') or {}
+        if history.get('count',0)>=2:
+            facts.append(f"180 gün · {history['count']} ayrı ≥2x hareket · {history.get('threeX',0)} adet ≥3x · {history.get('hours',0)}/4320 saat")
+        attention=(r.get('fundamental') or {}).get('attention') or {}
+        rising=[f"{source}: {sample.get('current',0)} yeni / {sample.get('previous',0)} önceki özgün gönderi"
+                for source,sample in attention.items()
+                if sample.get('rising') and 0<=now-sample.get('t',0)<900]
+        if rising:facts.append("Sosyal ilgi · "+' · '.join(rising))
+        return ' · '.join(facts)
     except (ValueError,KeyError,TypeError,AttributeError,IndexError):return 'DEX veya proje verisi eksik.'
 
 def message(r,c,d,now):
