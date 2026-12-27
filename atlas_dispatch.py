@@ -221,7 +221,7 @@ def run(status):
         if file:file.unlink(missing_ok=True)
         time.sleep(1.15)
     save()
-    status['notificationMode']='PAPER · yalnız teyitli sinyal, önemli haber, iptal ve kritik arıza'
+    status['notificationMode']='PAPER · teyitli sinyal/haber/arıza + seçilmiş araştırma; araştırma en fazla 30 dk arayla'
     status['telegram']='aktif'
     for name,fn in [('poll',poll),('telegram',send),('commands',respond),('analysisCommand',analyze),('chartWorker',chart)]:
         threading.Thread(target=worker,args=(name,fn),daemon=True).start()
@@ -234,6 +234,64 @@ def run(status):
     last=time.time()
     last_wide=0
     started=last
+    def queue_research(rows,d,now):
+        # Send one evidence-led research card at most every 30 minutes.
+        # This is observation only; confirmed breakout alerts keep their separate fast path.
+        digest=state.setdefault('researchDigest',{})
+        by_candidate=digest.setdefault('byCandidate',{})
+        if now-digest.get('last',0)<1800:return False
+        choices=[]
+        order=(ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG,ui.st.FADE,ui.st.SHORT)
+        bonuses={ui.st.PUMP:25,ui.st.EARLY:18,ui.st.MOMENTUM:12,ui.st.LONG:10,ui.st.FADE:5,ui.st.SHORT:4}
+        severe=('manipülasyon riski','likidite/spread','likidite veya spread','wash trading','tekrarlanan boyutlar')
+        for row in radar.rank(rows,now):
+            if not row.get('symbol','').endswith('_USDT') or not ui.st.future(row):continue
+            try:cards=ui.st.evaluate(row,now)
+            except (ValueError,KeyError,TypeError,AttributeError,IndexError):continue
+            history180=row.get('history180') or {}
+            x=row.get('micro') or {}
+            day=x.get('futureDay',x.get('day'))
+            for kind in order:
+                card=cards.get(kind)
+                if not card:continue
+                repeated=history180.get('count',0)>=2
+                minimum=(50 if repeated else 55) if kind==ui.st.PUMP else (55 if repeated else 60) if kind==ui.st.EARLY else 65 if kind in (ui.st.FADE,ui.st.SHORT) else 60
+                if card.get('score',0)<minimum:continue
+                risk_text=' '.join(card.get('risks',[])+row.get('risks',[])).lower()
+                if any(term in risk_text for term in severe):continue
+                bonus=bonuses[kind]
+                if repeated:bonus+=min(12,history180.get('count',0)*2)
+                bonus+=min(10,history180.get('threeX',0)*5)
+                if day is not None and 10<=day<=30:bonus+=8
+                choices.append((card['score']+bonus,card['score'],row['checked'],row,card,kind,day,history180))
+                break
+        choices.sort(key=lambda item:(-item[0],-item[1],-item[2]))
+        for _,score,_,row,card,kind,day,history180 in choices:
+            ident=kind+'/'+row['symbol']
+            previous=by_candidate.get(ident,{})
+            improved=score>=previous.get('score',0)+15 or (card.get('confirmed') and not previous.get('confirmed'))
+            if now-previous.get('t',0)<3600 and not improved:continue
+            symbol=row['symbol']
+            key='research/'+symbol+'/'+kind.replace(' ','_')+'/'+str(row['bar'])+'/'+str(score)
+            text=ui.message(row,card,d,now)
+            if day is not None:text+='\\n'+ui.esc(f'24 saatlik değişim: {day:+.2f}%')
+            text+='\\n\\n'+ui.bold('ℹ️ ARAŞTIRMA BİLDİRİMİ')+'\\n'+ui.esc('Bu kart emir değildir. Giriş/SL/TP yalnızca ayrı teyitli PAPER kırılım kartında yayımlanır.')
+            put(key,text,rich=True,priority=2)
+            try:
+                import hashlib
+                image=research.png(row)
+                filename='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
+                (Path('runtime')/filename).write_bytes(image)
+                put(key+'/chart',f'📊 {symbol} · 5m mum grafiği · {notes.stamp(row["bar"])}',filename,priority=3)
+            except Exception as exc:
+                status['researchChartError']=type(exc).__name__
+            digest['last']=now
+            by_candidate[ident]=dict(t=now,score=score,confirmed=bool(card.get('confirmed')),bar=row['bar'])
+            digest['byCandidate']={k:v for k,v in by_candidate.items() if now-v.get('t',0)<7*86400}
+            status['lastResearchAlert']=dict(t=now,symbol=symbol,kind=kind,score=score,history180=history180.get('count',0))
+            return True
+        return False
+
     def schedule():
         nonlocal last,last_wide
         time.sleep(2)
@@ -248,7 +306,7 @@ def run(status):
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
-            changed=False
+            changed=queue_research(rows,d,now)
             # Research notifications are not entry authorisations.
             with radar.scan_lock:
                 stamp,pool=radar.universe
