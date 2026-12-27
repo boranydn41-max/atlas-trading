@@ -11,7 +11,7 @@ FOCUS=('BTC','ETH','XAU','XAG')
 COOLDOWN=1800
 
 def permitted(key):
-    return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/'))
+    return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/','research/'))
 
 def crossed(f,one):
     # A wick or a 1m bar contained in the breakout candle cannot confirm.
