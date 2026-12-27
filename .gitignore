@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+*.key
+*.sqlite*
+*.db
+runtime/
+data/
+*.log
+*.zip

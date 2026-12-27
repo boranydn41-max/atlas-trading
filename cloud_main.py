@@ -1,0 +1,34 @@
+"""Atlas read-only cloud worker. One replica; no real-order API."""
+import os,sys,time,signal,threading,json,re
+from pathlib import Path
+
+def main():
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{25,}",os.getenv("ATLAS_TG_TOKEN", "").strip()) or not os.getenv("ATLAS_TG_CHAT", "").strip().isdecimal():
+        print("CONFIG REQUIRED: ATLAS_TG_TOKEN and ATLAS_TG_CHAT (runtime secrets)",flush=True)
+        return 2
+    os.environ['ATLAS_AI']='0'
+    # Private worker: webhook remains local, no exposed ports.
+    data=Path(os.getenv('ATLAS_DATA_DIR','/data'))
+    data.mkdir(parents=True,exist_ok=True)
+    os.chdir(data)
+    Path('runtime').mkdir(exist_ok=True)
+    import storage,atlas_log,atlas_live
+    def terminate(*_):raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,terminate)
+    def report():
+        while True:
+            time.sleep(60)
+            try:
+                d=json.loads(Path('runtime/atlas.json').read_bytes()); s=d.get('status',{}); c=s.get('coverage',{}); p=s.get('pump180',{}); r=s.get('rotation',{})
+                print('ATLAS PAPER | build='+str(d.get('build'))+' | age='+str(round(time.time()-d['utc']))+'s | wide='+str(c.get('scanned',0))+' | tech='+str(r.get('success',0))+' | deep='+str(c.get('deepTotal',0))+' | history='+str(p.get('updated',0))+'/'+str(p.get('active',0))+' | repeat='+str(p.get('repeat',0))+' | tg='+str(s.get('telegram','pending'))+' | poll='+str(s.get('poll','pending'))+' | last delivery='+str(bool(s.get('lastDelivery'))),flush=True)
+            except (OSError,ValueError,KeyError,TypeError): print('ATLAS PAPER | snapshot pending',flush=True)
+    with storage.exclusive('atlas'):
+        atlas_log.install()
+        Path('runtime/atlas.stop').unlink(missing_ok=True)
+        print('ATLAS pump-prop-2-cloud | PAPER | worker started; no live orders',flush=True)
+        threading.Thread(target=report,daemon=True).start()
+        try:atlas_live.main()
+        except KeyboardInterrupt:pass
+        finally:atlas_log.event('stop')
+    return 0
+if __name__=='__main__':sys.exit(main())

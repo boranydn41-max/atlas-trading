@@ -1,0 +1,163 @@
+"""Notification policy. Never place or authorize an order."""
+import time
+import atlas_scenario as scenarios
+from html import escape
+from urllib.parse import quote
+import atlas_strategies as st
+import atlas_notes as notes
+import atlas_radar as radar
+
+FOCUS=('BTC','ETH','XAU','XAG')
+COOLDOWN=1800
+
+def permitted(key):
+    return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/'))
+
+def crossed(f,one):
+    # A wick or a 1m bar contained in the breakout candle cannot confirm.
+    side=f.get('bos',0)
+    origin=f['t']
+    if side in (-1,1):
+        level=f['resistance' if side==1 else 'support']
+    elif f.get('retest') in (-1,1):
+        side=f['retest']
+        previous=[e for e in f.get('events',[]) if e[0]==origin-300]
+        if not previous:return
+        level=previous[-1][2]
+        if f.get('previousBos')!=side:return
+    else:return
+    if one['t']<=origin or (one['c']-level)*side<=0 or (f['c']-level)*side<=0:return
+    if f.get('rv',0)<st.RV_TREND or f.get('adx',0)<18 or (f['rsi']-50)*side<=0:return
+    return side,level
+
+def assess(row,d,now):
+    fs=st.current(row['frames'],now)
+    if len(fs)!=6 or not st.future(row):return
+    f=fs['5m']
+    result=crossed(f,fs['1m'])
+    if not result:return
+    side,level=result
+    sym=row['symbol']
+    if not sym.endswith('_USDT') or st.direction(fs)!=side or fs['15m']['trend']!=side:return
+    if not notes.risk(d,now).startswith('Takvim') or d.get('macro',{}).get('calendar',[0,0])[1]:return
+    x=row['micro']
+    if not 0<=now-x.get('book_ticker',0)<15 or x.get('cvd',0)*side<=0:return
+    if (x.get('bid' if side>0 else 'ask',level)-level)*side<=0:return
+    if x.get('imbalance',0)*side<-.35:return
+    cards=st.evaluate(row,now)
+    kinds=[st.PUMP,st.LONG] if side>0 else [st.FADE,st.SHORT]
+    accepted=[cards[k] for k in kinds if k in cards and cards[k]['confirmed'] and st.eligible(cards[k])]
+    if not accepted:return
+    return side,level,accepted[0]['kind']
+
+def focus(a,d,now):
+    s=a+'_USDT'
+    q=d.get('GateWS',{}).get(s,{})
+    m=d.get('GateContracts',{}).get(s,{})
+    if not q.get('fresh') or not 0<=now-q.get('book_ticker',0)<8 or not 0<=now-q.get('trades',0)<60:return
+    if not st.future(dict(symbol=s,contract=m)) or not 0<=now-m.get('checked',0)<120:return
+    frames=st.current({k:d.get('propMinutes',{}).get(a) if n==1 else d.get('GateREST',{}).get(s+str(n)) for n,k in st.layers.periods.items()},now)
+    if len(frames)!=6:return
+    f=frames['5m']
+    result=crossed(f,frames['1m'])
+    if not result:return
+    side,level=result
+    if st.direction(frames)!=side or any(frames[k]['trend']!=side for k in ('1m','15m')):return
+    if q.get('pressure',0)*side<=0 or q.get('imbalance',0)*side<-.35 or side*q.get('rate',0)>.001:return
+    if (q.get('bid' if side>0 else 'ask',level)-level)*side<=0:return
+    if not notes.risk(d,now).startswith('Takvim') or d.get('macro',{}).get('calendar',[0,0])[1]:return
+    metal=a in ('XAU','XAG')
+    if q.get('spread',999)>(5 if metal else 12):return
+    if metal:
+        from atlas_core import regime
+        if d.get('macro',{}).get(a+'_OPEN',[0,0])[1]!=1 or regime(now) in ('holiday','weekend'):return
+    if not st.prop(a,d,now)['confirmed']:return
+    return s,f,side,level,'LONG' if side>0 else 'SHORT'
+
+def alerts(history,d,rows,now):
+    found=[]
+    contexts={}
+    for asset in FOCUS:
+        item=focus(asset,d,now)
+        if item:
+            sym=item[0]
+            found.append((*item,d['GateWS'][sym],d['GateContracts'][sym]))
+    for row in radar.rank(rows,now):
+        s=row['symbol']
+        if s in ('XAU_USDT','XAG_USDT'):continue
+        result=assess(row,d,now)
+        if result:
+            f=row['frames']['5m']
+            ctx=row.get('fundamental',{})
+            multiple=ctx.get('valuationMultiple')
+            contexts[s]=' · '.join(src+' ilgi artışı (örnek)' for src,z in ctx.get('attention',{}).items() if z.get('rising'))
+            try:
+                if st.evidence(s,now)[1]:contexts[s]+=' · resmî proje sürümü'
+            except (TypeError,KeyError,ValueError,AttributeError):pass
+            if multiple is not None:f=dict(f,valuation=multiple)
+            found.append((s,f,*result,row['micro'],row['contract']))
+    for s,f,side,level,kind,x,m in sorted(found,key=lambda row:row[4]!=st.PUMP):
+        live=[v for v in history.values() if v.get('plan') and not v.get('closed') and not v.get('invalid')
+              and v['symbol'] not in d.get('positions',{}) and now-v['sent']<=3600
+              and (now<v['expires'] or v.get('entered'))]
+        if any(v['symbol']==s and v['side']!=side for v in live):continue
+        others=[v['plan'] for v in live if v['symbol']!=s]
+        account=dict(d,signalRisk=sum(p['risk'] for p in others),signalMargin=sum(p['margin'] for p in others))
+        early=history.get('base/'+s,{})
+        if side>0 and kind==st.LONG and 0<f['t']-early.get('bar',-10000)<=900:
+            kind='EARLY PUMP LONG'
+        plan=scenarios.scenario(s,kind,side,dict(f,breakLevel=level),x,m,account,now)
+        if not plan:continue
+        key=s+'/'+str(side)
+        old=history.get(key,{})
+        if old.get('bar',0)>=f['t']:continue
+        changed=bool(old.get('level') and not old.get('invalid') and
+            abs(level-old['level'])>=max(1.5*f['atr'],.005*level))
+        if now-old.get('sent',-COOLDOWN)<(600 if changed else COOLDOWN):continue
+        uid='confirmed-break/'+key+'/'+str(f['t'])
+        import atlas_visual
+        import atlas_discovery as discovery
+        from datetime import datetime
+        import re
+        news=None
+        for item in discovery.cache.get('listings',[]):
+            try:
+                ts=datetime.fromisoformat(item['release'].replace('Z','+00:00')).timestamp()
+                if not 0<=now-ts<=3600:continue
+                if not re.search(r'\('+re.escape(s[:-5])+r'\)',item['title']):continue
+                news=(item['title'],item['url'])
+                break
+            except (TypeError,KeyError,ValueError,AttributeError):continue
+        if changed and now-old['sent']<3600:kind+=' · güncellendi'
+        radar.tracking[s]=now+3600
+        frame={k:f[k] for k in ('c','t','support','resistance','vwap') if k in f}
+        a=dict(bar=f['t'],sent=now,uid=uid,level=level,sl=plan['sl'],side=side,symbol=s,
+               expires=min(now+300,f['t']+300),plan=plan,rv=f['rv'],cash=d['balance'],
+               frame=frame,kind=kind)
+        if a['expires']-now<12:continue
+        import atlas_history
+        a['repeat']=atlas_history.context(s,now)
+        a['additional']=contexts.get(s,'')
+        a['facts']={k:x[k] for k in ('cvd','pressure','oi','rate','spotDelta','spread') if x.get(k) is not None}
+        history[key]=a
+        yield uid,atlas_visual.caption(a,news)
+
+def levels(f,side,x,m):
+    import math
+    price=x['ask' if side>0 else 'bid']
+    fee=float(m.get('taker_fee_rate',.0005))
+    spread=x['spread']/1e4
+    slip=max(2,float(x.get('buySlip10') or 0),float(x.get('sellSlip10') or 0))/1e4
+    funding=abs(float(x['rate']))
+    if not all(math.isfinite(v) and v>=0 for v in (fee,spread,slip,funding)):return
+    cost=price*(2*fee+spread+2*slip+funding)
+    tick=float(m.get('order_price_round') or price*1e-8)
+    dist=math.ceil(1.5*f['atr']/tick)*tick
+    if not 0<=cost<dist/2 or 2*dist>=price:return
+    end=price+side*.1*f['atr']
+    sl=price-side*dist
+    tp=price+side*2*dist
+    rr=(2*dist-cost)/(dist+cost)
+    return (f'PAPER · Giriş {min(price,end):.8g}–{max(price,end):.8g} · SL {sl:.8g} · TP {tp:.8g}\n'
+            f'Kotasyonda net ödül/risk {rr:.2f} · tahmini gidiş dönüş {cost/price*1e4:.1f} bp '
+            f'(komisyon, spread, kayma, 1 dönem mutlak funding)')
