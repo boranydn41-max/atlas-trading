@@ -57,7 +57,7 @@ def focus(a,d,now):
     if not q.get('fresh') or not 0<=now-q.get('book_ticker',0)<8 or not 0<=now-q.get('trades',0)<60:return
     if not st.future(dict(symbol=s,contract=m)) or not 0<=now-m.get('checked',0)<120:return
     frames=st.current({k:d.get('propMinutes',{}).get(a) if n==1 else d.get('GateREST',{}).get(s+str(n)) for n,k in st.layers.periods.items()},now)
-    if len(frames)!=len(st.layers.periods):return
+    if not all(k in frames for k in ('5m','15m','1h','4h')):return
     import atlas_major
     result=atlas_major.prop_context(frames,now)
     if not result:return
