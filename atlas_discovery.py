@@ -206,8 +206,78 @@ def releases(project,repo):
             items.append(dict(title=entry.findtext('{*}title')[:120],updated=entry.findtext('{*}updated'),url=link))
     cache['news:'+project]=items
 
+def gate_news_worker():
+    """Refresh the exchange's official announcements independently of slow DEX work."""
+    delay=60
+    while True:
+        try:
+            announcements()
+            health['GateNews']=dict(t=time.time(),ok=True)
+            delay=60
+        except Exception as e:
+            health['GateNews']=dict(t=time.time(),ok=False,error=type(e).__name__,code=getattr(e,'code',None))
+            delay=min(900,max(120,delay*2))
+        time.sleep(delay)
+
+def candidate_news(symbol,now):
+    """Match only explicit Gate ticker mentions, with a fresh source and timestamp."""
+    from datetime import datetime
+    if not health.get('GateNews',{}).get('ok') or not 0<=now-health['GateNews']['t']<300:return []
+    asset=symbol.removesuffix('_USDT')
+    if not re.fullmatch(r'[A-Z0-9]{2,20}',asset):return []
+    pattern=r'\('+re.escape(asset)+r'\)|\b'+re.escape(asset)+r'[/\-](?:USDT|USD)\b|\
+          'ETH':(3600,lambda:releases('ETH','ethereum/go-ethereum')),
+          'BTC':(3600,lambda:releases('BTC','bitcoin/bitcoin')),
+          'ICP':(3600,lambda:releases('ICP','dfinity/ic'))}
+    due={}
+    while True:
+        for name,(period,fn) in jobs.items():
+            if time.time()<due.get(name,0):continue
+            try:
+                fn()
+                health[name]=dict(t=time.time(),ok=True)
+            except Exception as e:
+                health[name]=dict(t=time.time(),ok=False,error=type(e).__name__,code=getattr(e,'code',None))
+            due[name]=time.time()+period
+        time.sleep(10)
+
+
+
+def market_context(pool,caps,now):
+    """Join only chain/address verified external records to Gate catalogue IDs."""
+    dex=cache.get('dex',{})
+    pairs=defaultdict(list)
+    if 0<=now-dex.get('utc',0)<900:
+        for p in dex.get('matched',[]):
+            if p.get('gate'):pairs[p['gate']].append(p)
+    tags=cache.get('tags',{}) if 0<=now-cache.get('gateTime',0)<7200 else {}
+    results={}
+    for symbol,market in pool.items():
+        asset=symbol.rsplit('_',1)[0]
+        item=dict(categories=tags.get(asset,[]),spot='spot' in market,futures='future' in market)
+        if asset in caps:item['cap']=caps[asset]
+        if pairs.get(asset):
+            p=pairs[asset][0]
+            item['dex']={key:p.get(key) for key in ('token','pair','liquidity','volume','trades','cap','fdv','ageHours')}
+            item['dexChecked']=dex['utc']
+        if 0<=now-health.get(asset,{}).get('t',0)<7200 and cache.get('news:'+asset):
+            item['project']=cache['news:'+asset][0]
+        results[symbol]=item
+    return results
++re.escape(asset)+r'\b'
+    out=[]
+    for item in cache.get('listings',[]):
+        try:
+            ts=datetime.fromisoformat(item['release'].replace('Z','+00:00')).timestamp()
+            if 0<=now-ts<86400 and re.search(pattern,item['title']):
+                out.append(dict(source='Gate resmî duyuru',title=item['title'],url=item['url'],published=ts))
+        except (TypeError,KeyError,ValueError,AttributeError):continue
+    return sorted(out,key=lambda v:v['published'],reverse=True)[:2]
+
 def run():
-    jobs={'Gate':(3600,currencies),'DEX':(300,dex),'GateNews':(600,announcements),
+    import threading
+    threading.Thread(target=gate_news_worker,daemon=True,name='GateNews').start()
+    jobs={'Gate':(3600,currencies),'DEX':(300,dex),
           'ETH':(3600,lambda:releases('ETH','ethereum/go-ethereum')),
           'BTC':(3600,lambda:releases('BTC','bitcoin/bitcoin')),
           'ICP':(3600,lambda:releases('ICP','dfinity/ic'))}
