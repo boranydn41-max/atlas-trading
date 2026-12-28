@@ -140,10 +140,14 @@ def report(row,z,now,context_data,official=(),social=None):
     p=context_data.get('profile') or {}
     cap=(row.get('fundamental') or {}).get('cap') or p.get('cap') or {}
     if not 0<=now-cap.get('t',0)<3600:cap={}
-    news=(context_data.get('media') or {}).get('items') or []
+    media_context=context_data.get('media') or {}
+    news=media_context.get('items') or []
+    searched=bool(media_context.get('ok') and 0<=now-media_context.get('t',0)<600)
     project=bool(p.get('description') or p.get('categories'))
     has_cap=number(cap.get('market_cap')) and cap['market_cap']>0
     if not (project or has_cap or official or news):return
+    # A market-cap number alone is not a completed news investigation.
+    if not (searched or official):return
     name=escape(row['symbol'].replace('_','/'))
     lines=['⚡ <b>ATLAS · ARAŞTIRILMIŞ ERKEN MOMENTUM</b>',f'<b>{name} · 24s +%{z["day"]:.2f}</b>',
         '━━━━━━━━━━━━━━━','<b>📊 Teknik ve emir akışı</b>',
@@ -173,6 +177,7 @@ def report(row,z,now,context_data,official=(),social=None):
         lines.append('GDELT haber adayı (nedensellik teyitsiz): '+escape(item['title'][:160])+' · '+escape(item['url']))
     if social:
         lines.append('X/Reddit özgün örnekleri: '+' · '.join(escape(k)+': '+str(v.get('current',0)) for k,v in social.items()))
+    if searched:lines.append('GDELT: son 24 saat proje adıyla tarandı; eşleşen başlık '+str(len(news))+'.')
     if not official and not news:lines.append('Yükselişin nedeni henüz doğrulanmadı; proje verisi katalizör değildir.')
     lines.append('Araştırma gözlemi · Giriş önerisi değil.')
     return '\n'.join(lines)
