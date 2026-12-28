@@ -36,7 +36,9 @@ def get(path,**kw):
     except (HTTPError,OSError,ValueError) as e:
         with scan_lock:traffic['errors']=traffic.get('errors',0)+1
         if getattr(e,'code',None)==429:
-            pause=time.monotonic()+max(60,int(e.headers.get('Retry-After') or 60))
+            try:delay=int(e.headers.get('Retry-After') or 60)
+            except (ValueError,AttributeError):delay=60
+            pause=max(pause,time.monotonic()+max(60,delay))
         raise
 
 def num(x):
@@ -601,6 +603,7 @@ def entries(st,now,core):
         if not p or not allowed(st,p) or float(p['contracts'])>.1*min(q['askDepth'],q['bidDepth']):why.append('risk/derinlik')
         if not r['zone'][0]<=price<=r['zone'][1]:why.append('bölge dışı')
         if float(m['funding_next_apply'])<=now or int(m['funding_interval'])<=0:why.append('funding')
+        if why:horizons.reject(s,r['stage'],now)
         if not why:
             st['positions'][s]=dict(p,n=5,method=max(evidence,key=evidence.get) if evidence else ('early' if d>0 else 'exhaustion'),radar=True,
                 opened=now,researchScores=evidence,rate=q['rate'],next=float(m['funding_next_apply']),interval=int(m['funding_interval']))

@@ -26,9 +26,9 @@ def dominance(d,now):
 def caption(a,news=None):
     p=a['plan']
     icon='🟢' if a['side']>0 else '🔴'
-    name=escape(a['symbol'].replace('_','/'))
+    name=escape(a['symbol'][:80].replace('_','/'))
     lines=[f"🚀 <b>ATLAS INTELLIGENCE · PAPER</b>",
-           f"{icon} <b>{escape(a['kind'])} · {name} · {'LONG' if a['side']>0 else 'SHORT'}</b>",
+           f"{icon} <b>{escape(a['kind'][:120])} · {name} · {'LONG' if a['side']>0 else 'SHORT'}</b>",
            f"Yön araştırma puanı {escape(str(a.get('score','—'))[:24])}/100 · olasılık değildir · {int(p['lev'])}x · Net 1:{p['rr']:.2f}",
            f"Giriş {min(p['entry'],p['edge']):.8g} – {max(p['entry'],p['edge']):.8g}",
            f"🔴 SL {p['sl']:.8g}   🟢 TP1 {p['tp1']:.8g} · TP2 {p['tp2']:.8g} · TP3 {p['tp3']:.8g}",
@@ -45,6 +45,66 @@ def caption(a,news=None):
             lines.append(f'<a href="{url}">{escape(title[:120])}</a>')
     return '\n'.join(lines)
 
+def card_image(a,rows=None):
+    from PIL import Image,ImageDraw,ImageFont
+    from io import BytesIO
+    from functools import lru_cache
+    signal=bool(a.get('plan'))
+    p=a.get('plan') or {}
+    f=a['frame']
+    x=a.get('facts',{})
+    green,red,blue,light,muted='#4BE5B0','#FF7488','#72BEFF','#F2F6FF','#A4B7D0'
+    color=green if a['side']>0 else red
+    im=Image.new('RGB',(1080,1920),'#091321')
+    pen=ImageDraw.Draw(im)
+    @lru_cache(None)
+    def font(size,bold):
+        try:return ImageFont.truetype('DejaVuSans'+('-Bold' if bold else '')+'.ttf',size)
+        except OSError:return ImageFont.load_default(size=size)
+    def line(y,text,size=36,fill=light,bold=False,left=64):
+        text=' '.join(str(text).split())[:128]
+        while size>26 and pen.textlength(text,font=font(size,bold))>1016-left:size-=2
+        while pen.textlength(text,font=font(size,bold))>1016-left:text=text[:-2]+'…'
+        pen.text((left,y),text,font=font(size,bold),fill=fill,anchor='lt')
+    def panel(y,h,title):
+        pen.rounded_rectangle((34,y,1046,y+h),28,'#122239')
+        line(y+26,title,31,blue,True)
+    line(45,'◆  ATLAS INTELLIGENCE     /     4.0',35,blue,True)
+    line(114,('▲ ' if a['side']>0 else '▼ ')+a['kind']+'   '+a['symbol'].replace('_','/'),54,color,True)
+    profile='PROP • Firma kuralları teyitsiz' if a.get('profile')=='prop' else 'KRİPTO'
+    line(198,('TEYİTLİ PAPER   /   '+profile) if signal else 'ARAŞTIRMA   /   GİRİŞ TEYİDİ YOK',34,muted,True)
+    line(263,f"Araştırma {a.get('score','—')}/100    •    Fiyat {num(p.get('entry',f['c']),'.8g')}    •    24s {num(a.get('day'),'+.2f')}%",38)
+    if signal:
+        panel(340,512,'01     İŞLEM SENARYOSU    /    USDT')
+        line(416,f"●  Giriş    {min(p['entry'],p['edge']):.8g} – {max(p['entry'],p['edge']):.8g}",44,blue,True)
+        line(491,f"{p['lev']}x    •    Teminat {p['margin']:.3f}    •    Net TP2   1:{p['rr']:.2f}")
+        for i,k in enumerate(('sl','tp1','tp2','tp3')):
+            line(565+70*(i//2),f"●  {k.upper()}   {p[k]:.8g}",39,red if not i else green,True,64+480*(i%2))
+        line(714,f"Planlanan hesap riski   %{100*p['risk']/a['cash']:.3f}   /   {p['risk']:.4g} USDT",35)
+        line(778,f"Maliyet {p['costBp']:.1f} bp   •   Tahmini tasfiye tamponu %{num(p.get('liquidationBufferPct'),'.2f')}",31,muted)
+    else:
+        panel(340,512,'01     KAPANMIŞ MUMLAR    /    5m')
+        chart=Image.open(BytesIO(research.png(rows))).convert('RGB')
+        chart.thumbnail((936,420))
+        im.paste(chart,((1080-chart.width)//2,410))
+    panel(880,384,'02     TEKNİK VERİLER    /    5m')
+    line(961,f"RSI {num(f.get('rsi'),'.1f')}     CVD {num(x.get('cvd'),'+.4g')}     Hacim {a['rv']:.2f}×")
+    line(1031,f"OI {num(x.get('oi'),'.5g' if a.get('profile')=='prop' else '+.2%')}     Funding {num(x.get('rate'),'+.3%')}")
+    line(1101,f"Destek {num(f.get('support'))}    /    Direnç {num(f.get('resistance'))}")
+    line(1171,'   •   '.join(label+(' ↑' if f[k]>0 else ' ↓') for k,label in [('bos','BOS'),('choch','CHoCH'),('retest','Retest')] if f.get(k)) or 'Yeni yapı kırılımı yok',36,color,True)
+    panel(1290,274,'03     TEMEL ARAŞTIRMA')
+    cap=a.get('cap') or {}
+    line(1366,f"Değer $ {num(cap.get('market_cap'))}   FDV {num(cap.get('fully_diluted_valuation'))}   Dolaşım {num(cap.get('circulating_supply'))}" )
+    h=a.get('repeat')
+    line(1430,f"180 gün   •   {h['count']} bağımsız ≥2×   /   {h['threeX']} ≥3×" if h else '180 gün   •   Tekrarlayan hareket teyitsiz')
+    line(1494,a.get('additional') or 'Haber veya sosyal artış teyitsiz',31,muted)
+    panel(1590,212,'04     MAKRO PİYASA    /    DOMİNANS')
+    for i,v in enumerate(a.get('dominance',[])[:2]):line(1665+60*i,v,34)
+    line(1842,clock(a['sent'])+' TRT     •     '+('Giriş sonu '+clock(a['expires']) if signal else 'Puan kâr olasılığı değildir'),30,muted)
+    out=BytesIO()
+    im.save(out,'PNG',compress_level=2)
+    return out.getvalue()
+
 def picture(a,rows):
     f=a['frame']
     if not rows or len(rows)<20 or rows[-1][4]!=f['c']:raise ValueError('no matching chart')
@@ -56,7 +116,7 @@ def picture(a,rows):
         level=a['level'],**a['plan'])))
 
 def deliver(api,token,chat,text,signal,rows):
-    text=caption(signal)
+    text=caption(signal,signal.get('news'))
     return api(token,'sendMessage',chat_id=chat,text=text,parse_mode='HTML',
                disable_notification=False,link_preview_options={'is_disabled':True})
 

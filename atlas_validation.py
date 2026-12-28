@@ -78,6 +78,8 @@ def init(db):
         symbol TEXT, horizon TEXT, at INTEGER, due INTEGER, spec TEXT, net REAL, reason TEXT,
         PRIMARY KEY(symbol,horizon,at));
     CREATE INDEX IF NOT EXISTS horizon_open ON horizon_samples(symbol,reason,due);
+    CREATE TABLE IF NOT EXISTS horizon_closes(
+        symbol TEXT,horizon TEXT,at INTEGER,closed INTEGER,PRIMARY KEY(symbol,horizon,at));
     CREATE TABLE IF NOT EXISTS audit_baseline(symbol TEXT PRIMARY KEY, at INTEGER, price REAL, stage TEXT);
     CREATE TABLE IF NOT EXISTS rejected(symbol TEXT, model TEXT, at INTEGER, reason TEXT,
         PRIMARY KEY(symbol,model,at));
@@ -113,6 +115,7 @@ def sample(db,symbol,now,candidates,x):
         if not reason:continue
         late=now-due>min(3600,a['hold']*6)
         net=None if late else move/a['entry']-a['cost']/10000
+        db.execute('insert or replace into horizon_closes values(?,?,?,?)',(symbol,cmd,at,int(now)))
         db.execute('update horizon_samples set net=?,reason=? where symbol=? and horizon=? and at=?',
                    (net,'missing' if late else reason,symbol,cmd,at))
     for cmd,a in candidates.items():
@@ -126,10 +129,14 @@ def sample(db,symbol,now,candidates,x):
 def summary(db):
     result={}
     for cmd in horizons.RULES:
-        rows=db.execute('select net,reason from horizon_samples where horizon=? order by at',(cmd,)).fetchall()
-        values=[v for v,r in rows if v is not None]
-        result[cmd]=dict(metrics(values),recorded=len(rows),
-                         tp=sum(r=='TP' for _,r in rows),sl=sum(r=='SL' for _,r in rows))
+        rows=db.execute('''select net,reason,at,closed from horizon_samples
+                           left join horizon_closes using(symbol,horizon,at)
+                           where horizon=? order by at''',(cmd,)).fetchall()
+        stats=walk_forward([(at,end,v) for v,r,at,end in rows if v is not None and end is not None])
+        # Observed quotes alone cannot qualify a strategy for dispatch.
+        stats.update(eligible=False,recorded=len(rows),
+                     tp=sum(r=='TP' for _,r,_,_ in rows),sl=sum(r=='SL' for _,r,_,_ in rows))
+        result[cmd]=stats
     return result
 
 
@@ -174,6 +181,7 @@ def worker(status):
             if now>=due:
                 with db:db.execute('delete from trials where decision<?',(now-180*86400,))
                 with db:
+                    db.execute('delete from horizon_closes where at<?',(now-365*86400,))
                     db.execute('delete from horizon_samples where at<?',(now-365*86400,))
                     db.execute('delete from rejected where at<?',(now-180*86400,))
                 status['horizonStats']=summary(db)

@@ -85,12 +85,22 @@ def audit_report():
 
 
 def sources(now):
-    import atlas_global
+    import atlas_global,atlas_discovery,atlas_feed,atlas_radar
     lines=['Kaynak · son başarı yaşı · kayıt · hata · kota bilinmiyor']
     for name,z in atlas_global.health.copy().items():
         t=z.get('ok') or z.get('last')
         age=str(int(now-t))+' sn' if t else '—'
         lines.append(f"{name} · {age} · {z.get('count','—')} · {z.get('error','—')}")
+    for name,z in atlas_discovery.health.copy().items():
+        t=z.get('t') if z.get('ok') else z.get('last')
+        age=str(int(now-t))+' sn' if t else '—'
+        lines.append(f"{name} · {age} · {z.get('count') or '—'} · {z.get('error','—')}")
+    for name,z in atlas_feed.health.copy().items():
+        if name.startswith('FRED:') and isinstance(z,dict):
+            lines.append(f"{name} · {int(now-z['checked'])} sn · {z['date']}")
+    t=atlas_radar.traffic.get('lastSuccess')
+    lines.append('Gate REST · '+(str(int(now-t))+' sn' if t else '—'))
+    lines.append('X/Reddit yetkili erişim · RSS ve zincir TVL anahtarsız · TVL kaynak zamanı bilinmiyor')
     return '\n'.join(lines)
 
 
@@ -112,3 +122,16 @@ class Budget:
         self.level=min(2,self.level+1) if load>.85 else max(0,self.level-1) if load<.70 else self.level
         status['budget']=dict(cpuCores=round(usage,3),memoryMiB=memory,level=self.level)
         return 3-self.level
+
+
+def macro_returns(db,now):
+    """Only time-aligned observations from the existing verified TV feed."""
+    from atlas_feed import TV
+    prices={}
+    for key,t,value,src in db.execute(
+            'select key,t,value,source from feed where verified=1 and n=5 and t between ? and ?',
+            (now-86400,now)):
+        if TV.get(src)==key and math.isfinite(value) and value>0:
+            prices.setdefault(src,{})[t]=value
+    return {src:{t:p/series[t-300]-1 for t,p in series.items() if t-300 in series}
+            for src,series in prices.items() if series and now-max(series)<600}

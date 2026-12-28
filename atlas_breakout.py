@@ -98,25 +98,17 @@ def validated(row,d,now):
 def alerts(history,d,rows,now):
     found=[]
     contexts={}
-    for asset in FOCUS:
-        item=focus(asset,d,now)
-        if item:
-            sym=item[0]
-            found.append((*item,d['GateWS'][sym],d['GateContracts'][sym],'prop',st.prop(asset,d,now)['score'],{}))
+    # PROP remains under research until it has its own validation evidence.
     for row in radar.rank(rows,now):
         s=row['symbol']
         if s in ('XAU_USDT','XAG_USDT'):continue
         import atlas_technical,atlas_validation
         candidate=validated(row,d,now)
-        result=assess(row,d,now)
-        if result and result[2] in atlas_technical.MODELS:
-            result=None
-        if candidate:result=candidate['side'],candidate['level'],candidate['kind']
-        if result:
+        if candidate:
+            result=candidate['side'],candidate['level'],candidate['kind']
             f=row['frames']['5m']
-            if candidate:
-                floor,_=atlas_technical.MODELS[candidate['kind']]
-                f=dict(f,atr=f['atr']*floor/1.5,advancedSignal=True)
+            floor,_=atlas_technical.MODELS[candidate['kind']]
+            f=dict(f,atr=f['atr']*floor/1.5,advancedSignal=True)
             ctx=row.get('fundamental',{})
             multiple=ctx.get('valuationMultiple')
             contexts[s]=' · '.join(src+' ilgi artışı (örnek)' for src,z in ctx.get('attention',{}).items() if z.get('rising') and 0<=now-z.get('t',0)<900)
@@ -124,16 +116,13 @@ def alerts(history,d,rows,now):
                 if st.evidence(s,now)[1]:contexts[s]+=' · resmî proje sürümü'
             except (TypeError,KeyError,ValueError,AttributeError):pass
             if multiple is not None:f=dict(f,valuation=multiple)
-            found.append((s,f,*result,row['micro'],row['contract'],'crypto',st.evaluate(row,now)[(st.MOMENTUM if result[0]>0 else st.SHORT) if candidate else result[2]]['score'],ctx))
+            found.append((s,f,*result,row['micro'],row['contract'],'crypto',st.evaluate(row,now)[(st.MOMENTUM if result[0]>0 else st.SHORT)]['score'],ctx))
     for s,f,side,level,kind,x,m,profile,score,ctx in sorted(found,key=lambda row:row[4]!=st.PUMP):
         if profile!='crypto' or not f.get('advancedSignal'):continue
         live=[v for v in history.values() if v.get('plan') and not v.get('closed') and not v.get('invalid')
               and (now-v['sent']<=3600 or v.get('profile')=='prop') and (now<v['expires'] or v.get('entered'))]
         if any(v['symbol']==s and v.get('profile','crypto')==profile for v in live):continue
         account=account_for(profile,d,live)
-        early=history.get('base/'+s,{})
-        if not f.get('advancedSignal') and profile=='crypto' and side>0 and kind==st.LONG and 0<f['t']-early.get('bar',-10000)<=900:
-            kind='EARLY PUMP LONG'
         plan=scenarios.scenario(s,kind,side,dict(f,breakLevel=level),x,m,account,now)
         if not plan:
             import atlas_horizons
@@ -175,6 +164,7 @@ def alerts(history,d,rows,now):
         import atlas_history
         a['repeat']=atlas_history.context(s,now)
         a['additional']=contexts.get(s,'') if profile=='crypto' else 'Firma kuralları doğrulanmadı'
+        a['news']=news
         if news:a['additional']=news[0]+(' · '+a['additional'] if a['additional'] else '')
         a['facts']={k:x[k] for k in ('cvd','pressure','oi','rate','spotDelta','spread') if x.get(k) is not None}
         history[key]=a

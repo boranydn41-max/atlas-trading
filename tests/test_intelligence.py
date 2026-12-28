@@ -100,13 +100,18 @@ class Tests(unittest.TestCase):
         row=setup_row()
         book={}
         d=dict(balance=18.78,positions={})
-        messages=list(breakout.alerts(book,d,[row],NOW))
+        self.assertEqual(list(breakout.alerts(book,d,[row],NOW)),[])
+        from unittest.mock import patch
+        candidate=dict(side=1,level=99.5,kind='MOMENTUM LONG')
+        with patch.object(breakout,'validated',return_value=candidate):
+            messages=list(breakout.alerts(book,d,[row],NOW))
         self.assertEqual(len(messages),1)
         a=next(iter(book.values()))
         self.assertEqual(a['plan']['lev'],10)
         self.assertLessEqual(a['plan']['risk'],18.78*.0025)
         self.assertGreater(a['plan']['liquidationBufferPct'],0)
-        self.assertEqual(list(breakout.alerts(book,d,[row],NOW)),[])
+        with patch.object(breakout,'validated',return_value=candidate):
+            self.assertEqual(list(breakout.alerts(book,d,[row],NOW)),[])
         self.assertLess(len(messages[0][1]),1024)
         image=Image.open(io.BytesIO(visual.card_image(a)))
         self.assertEqual(image.size,(1080,1920))
@@ -115,7 +120,8 @@ class Tests(unittest.TestCase):
             f=dict(row['frames']['5m'],atr=atr,breakLevel=level)
             self.assertIsNone(scenario.scenario(row['symbol'],st.PUMP,1,f,row['micro'],row['contract'],d,NOW))
         row['micro']['mark']=80
-        self.assertEqual(list(breakout.alerts({},d,[row],NOW)),[])
+        with patch.object(breakout,'validated',return_value=candidate):
+            self.assertEqual(list(breakout.alerts({},d,[row],NOW)),[])
 
     def test_research_card(self):
         row=setup_row()

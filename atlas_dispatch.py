@@ -178,7 +178,10 @@ def answer(cmd,arg,d,now):
         return ui.esc(atlas_history.report(arg,now))
     if cmd=='/makro':
         if not d:return 'Güncel veri bekleniyor.'
-        return ui.esc(tg.details(d,now)+notes.macro(d,now))
+        cross=d.get('status',{}).get('crossAsset',{})
+        lines=[f"{pair} {v:+.2f} (n={n})" for pair,(v,n) in cross.items() if 'BTC_USDT' in pair or 'ETH_USDT' in pair]
+        return ui.esc(tg.details(d,now)+notes.macro(d,now)+'\n5m korelasyon · Gate perp vekilleri · nedensellik göstermez\n'+
+                      ('\n'.join(lines[:30]) or 'Eşzamanlı veri yetersiz'))
     return ui.answer(cmd,arg,d,now)
 
 
@@ -295,11 +298,16 @@ def run(status):
     lock=threading.RLock()
     jobs=queue.Queue(32)
     photos=queue.Queue(12)
-    def save():storage.atomic(path,state)
+    def save():
+        state['failed']={k:v for k,v in state.get('failed',{}).items() if time.time()-v<86400}
+        storage.atomic(path,state)
     def put(key,text,photo=None,rich=False,priority=2,proof=None,signal=None,candles=None):
         with lock:
             if not breaks.permitted(key):return
             if duplicate(state,key):return
+            if len(state['pending'])>=(128 if priority==0 else 112):
+                status['deliveryOverflow']=time.time()
+                return
             if rich and len(text)>3900:
                 import html
                 text=html.unescape(re.sub('<[^>]*>','',text))[:3900]
@@ -365,11 +373,8 @@ def run(status):
                 detail=['📡 ATLAS · BİLDİRİM KONTROLÜ','PAPER · otomatik bildirim tanısı',
                         'Planlayıcı: '+str(status.get('schedule','başlıyor')),
                         'Son araştırma turu: '+(notes.stamp(diag['t']) if diag.get('t') else 'henüz yok'),
-                        'İncelenen güncel aday: '+str(diag.get('rows',0)),
-                        'Araştırma filtresini geçen: '+str(diag.get('qualified',0)),
-                        'Teknik kurulumlu aday: '+str(diag.get('technical',0)),
+                        'İncelenen güncel aday: '+str(len(radar.latest.get('rows',[]))),
                         'Geniş radar piyasa sayısı: '+str(radar.latest.get('count',0)),
-                        'Önemli teknik gözlem: '+str(status.get('observationScan',{}).get('qualified',0)),
                         'Birikim/devam ilk örnek: '+str(status.get('growthScan',{}).get('first',0)),
                         'Birikim/devam iki ayrı örnek: '+str(status.get('growthScan',{}).get('ready',0)),
                         'Birikim engelleri: '+str(status.get('growthScan',{}).get('reasons',{})),
@@ -477,6 +482,14 @@ def run(status):
                 reply={'reply_parameters':dict(message_id=parent,allow_sending_without_reply=True)} if parent else {}
                 result=tg.api(token,'sendMessage',**reply,chat_id=chat,text=item['text'],**({'parse_mode':'HTML','link_preview_options':{'is_disabled':True}} if item.get('rich') else {}))
         except Exception as exc:
+            if signal and isinstance(exc,(TimeoutError,OSError)):
+                # Telegram might already have accepted this POST. Avoid replaying an ambiguous send.
+                with lock:
+                    state['pending'].pop(key)
+                    state.setdefault('failed',{})[key]=time.time()
+                    status['unknownDelivery']=key
+                    save()
+                return
             if item.get('chartSignal') and not getattr(exc,'retry_after',0):
                 with lock:
                     state['pending'].pop(key)

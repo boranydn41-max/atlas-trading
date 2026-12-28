@@ -99,6 +99,43 @@ class Research(unittest.TestCase):
             self.assertEqual(db.execute('select net from trials').fetchone()[0],-.1)
             db.close()
 
+    def test_weekly_alignment(self):
+        rows=[(345600+i*86400,100,102,98,101,1) for i in range(28)]
+        now=345600+28*86400+5
+        week=h.aggregate(rows,86400,604800,now,345600)
+        self.assertEqual(week['t'],now-5)
+        self.assertEqual(week['bars'][-1][-1],7)
+        with self.assertRaises(ValueError):h.aggregate(rows[:-1],86400,604800,now,345600)
+
+    def test_macro(self):
+        import atlas_feed
+        db=atlas_feed.connect(':memory:')
+        for t,p in [(300,100),(600,110),(1200,111)]:
+            atlas_feed.accept(db,dict(source='TVC:DXY',t=t,n=5,value=p),t+1)
+        series=h.macro_returns(db,1202)['TVC:DXY']
+        self.assertEqual(list(series),[600])
+        self.assertAlmostEqual(series[600],.1)
+        self.assertEqual(h.macro_returns(db,1900),{})
+        db.close()
+
+    def test_chain_adapter(self):
+        import atlas_discovery as disc
+        with patch.dict(disc.cache,{}), patch('urllib.request.build_opener') as make:
+            response=make.return_value.open.return_value.__enter__.return_value
+            response.read.return_value=b'[{"name":"Example","tvl":120},{"name":"Bad","tvl":-1}]'
+            self.assertEqual(disc.chain_tvl(),1)
+            self.assertEqual(disc.cache['chainTVL']['chains'],{'Example':120})
+            response.read.return_value=b'[]'
+            with self.assertRaises(ValueError):disc.chain_tvl()
+
+    def test_market_rate_limit(self):
+        import atlas_radar
+        import time
+        with patch.object(atlas_radar,'pause',0),patch.object(atlas_radar.layers,'pace'),patch('urllib.request.urlopen') as request:
+            request.side_effect=urllib.error.HTTPError('url',429,'busy',{'Retry-After':'90'},None)
+            with self.assertRaises(urllib.error.HTTPError):atlas_radar.get('spot/tickers')
+            self.assertGreater(atlas_radar.pause,time.monotonic()+88)
+
     def test_walk_forward(self):
         for v in (.01,-.01):
             self.assertEqual(val.walk_forward([(i*10,i*10+1,v) for i in range(70)])['eligible'],v>0)
