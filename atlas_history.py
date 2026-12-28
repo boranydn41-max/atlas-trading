@@ -231,7 +231,7 @@ def worker(status):
                 time.sleep(10)
                 continue
             end=int(now-60)//H*H
-            watch={k:v for k,v in records.items() if k in active and v.get('count',0)>=2 and
+            watch={k:v for k,v in records.items() if k in active and v.get('hours')==4320 and v.get('count',0)>=2 and
                    0<=end-v.get('last',0)<=H and 0<=end-v['asOf']<=H and v.get('oldest',0)>=end-WINDOW}
             targets=[s for s in active if due.get(s,0)<=now and records.get(s,{}).get('asOf')!=end]
             status['pump180']=dict(active=len(active),updated=sum(records.get(s,{}).get('asOf')==end for s in active),
@@ -254,7 +254,8 @@ def worker(status):
                 storage.atomic(folder/(key+'.json'),dict(symbol=s,**item))
                 records[s]=dict(asOf=end,last=item['last'] or 0,hours=item['hours'],count=item['count'],
                                 oldest=min((e['start'] for e in item['events']),default=0),threeX=item['threeX'],file=key+'.json',comparison=item['comparison'])
-                if item['count']>=2 and item['last']==end:watch[s]=records[s]
+                if item['hours']==4320 and item['count']>=2 and item['last']==end:watch[s]=records[s]
+                else:watch.pop(s,None)
                 if now-saved>=30 or len(targets)==1:
                     storage.atomic(path,dict(utc=time.time(),records=records,watchlist=sorted(watch)))
                     saved=now
@@ -299,5 +300,4 @@ def report(arg,now):
 
 def context(s,now):
     item=watch.get(s)
-    return item if item and 0<=now-item['asOf']<2*H+60 and item.get('oldest',0)>=now-WINDOW else None
-
+    return item if item and item.get('hours')==4320 and 0<=now-item['asOf']<2*H+60 and item.get('oldest',0)>=now-WINDOW else None

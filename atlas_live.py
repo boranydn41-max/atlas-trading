@@ -6,8 +6,8 @@ import atlas_radar as radar, atlas_telegram
 import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
-VERSION='4.2'
-BUILD='intelligence-4.2'
+VERSION='5.0-preview'
+BUILD='intelligence-5.0-preview'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
@@ -464,7 +464,17 @@ def main():
                 notices.extend(e for e in events if e['event'] in ('open','TP','SL'))
                 recent.extend(e for e in events if 'symbol' in e and e['event']!='scan')
             if now-lastCorr>=300:
-                corr=radar.correlations(radar.core_returns.copy())
+                import atlas_horizons
+                core_series=radar.core_returns.copy()
+                corr=radar.correlations(core_series)
+                try:
+                    macro_series=atlas_horizons.macro_returns(db,now)
+                    status['crossAsset']=radar.correlations({**macro_series,**{
+                        k:v for k,v in core_series.items() if k in ('BTC_USDT','ETH_USDT','XAU_USDT','XAG_USDT')
+                        and v and now-max(v)<600}})
+                except Exception as exc:
+                    status['crossAsset']={}
+                    status['crossAssetError']=type(exc).__name__
                 lastCorr=now
             if now-last>=2:
                 status['discovery']=atlas_discovery.health.copy()

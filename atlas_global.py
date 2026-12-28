@@ -221,7 +221,8 @@ def render(e,n,chart):
     for i,line in enumerate(caption(e,n).splitlines()):
         if line.startswith('🔗'):continue
         color={'🟢':'#54eac2','🔴':'#ff8496','⚠':'#ffc475','🚨':'#83c8ff'}.get(line[0],'#e6effe')
-        font=ImageFont.truetype('DejaVuSans-Bold.ttf' if not i else 'DejaVuSans.ttf',40 if not i else 34)
+        try:font=ImageFont.truetype('DejaVuSans-Bold.ttf' if not i else 'DejaVuSans.ttf',40 if not i else 34)
+        except OSError:font=ImageFont.load_default(size=40 if not i else 34)
         for block in textwrap.wrap(line.split(' ',1)[-1],36 if not i else 46):
             draw.text((44,y),block,font=font,fill=color)
             y+=53

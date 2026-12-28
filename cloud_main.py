@@ -14,6 +14,8 @@ def main():
     # The optional TV listener defaults to loopback.
     data=Path(os.getenv('ATLAS_DATA_DIR','/data'))
     data.mkdir(parents=True,exist_ok=True)
+    if sys.platform.startswith('linux') and data==Path('/data'):
+        print('ATLAS /data mount point='+str(os.path.ismount(data))+'; verify persistence after restart',flush=True)
     os.chdir(data)
     Path('runtime').mkdir(exist_ok=True)
     import storage,atlas_log,atlas_live
@@ -29,7 +31,7 @@ def main():
     with storage.exclusive('atlas'):
         atlas_log.install()
         Path('runtime/atlas.stop').unlink(missing_ok=True)
-        print('ATLAS intelligence-4.2 | PAPER | worker started; no live orders',flush=True)
+        print('ATLAS intelligence-5.0-preview | PAPER | worker started; no live orders',flush=True)
         threading.Thread(target=report,daemon=True).start()
         try:atlas_live.main()
         except KeyboardInterrupt:pass

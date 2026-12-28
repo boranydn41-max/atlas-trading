@@ -135,6 +135,11 @@ def api(token,method,**args):
                 raise BotError('message_id eksik')
             return result
         code=data.get('error_code')
+        if code==429:
+            error=BotError('Telegram HTTP 429')
+            try:error.retry_after=max(1,int(data['parameters']['retry_after']))
+            except (TypeError,ValueError,KeyError):error.retry_after=60
+            raise error
     except urllib.error.HTTPError as exc:
         code=exc.code
         if code==429:

@@ -130,7 +130,20 @@ def enrich(rows,series):
     phase='belirsiz'
     if max(r[2] for r in recent)-min(r[3] for r in recent)<4*f['atr']:
         phase='birikim adayı' if obv>prior_obv else 'dağıtım adayı' if obv<prior_obv else 'yatay'
-    f['advanced']=dict(ema9=ema9,ema21=ema21,priorEMA=prior_ema,
+    # Hypotheses use only completed bars and an ATR-scaled tolerance.
+    kc=(f['ema'][0]-1.5*f['atr'],f['ema'][0]+1.5*f['atr'])
+    prior=rows[-21:-1]
+    tol=.12*f['atr']
+    block=prev.get('block')
+    block_side=next((z['bos'] for z in reversed(series[:-1]) if z['bos']),0)
+    overlap=bool(block and rows[-1][3]<=block[1] and rows[-1][2]>=block[0])
+    broken=bool(block and ((block_side==1 and c<block[0]) or (block_side==-1 and c>block[1])))
+    hypotheses=dict(equalHigh=sum(abs(r[2]-f['resistance'])<=tol for r in prior)>=2,
+                    equalLow=sum(abs(r[3]-f['support'])<=tol for r in prior)>=2,
+                    mss=f['choch'] if abs(c-rows[-1][1])>f['atr'] else 0,
+                    breaker=broken,mitigation=overlap and not broken)
+    f['advanced']=dict(keltner=kc,insideKeltner=kc[0]>0 and kc[0]<f['bb'][0]<f['bb'][1]<kc[1],
+        hypotheses=hypotheses,ema9=ema9,ema21=ema21,priorEMA=prior_ema,
         sma50=sum(closes[-50:])/50,sma200=sum(closes[-200:])/200 if len(rows)>=200 else None,
         plus=100*plus/f['atr'],minus=100*minus/f['atr'],obv=obv,obvDelta=obv-prior_obv,
         rsi21=100*gain/(gain+loss) if gain+loss else None,
@@ -151,7 +164,7 @@ MODELS={
  'Bollinger Squeeze':(1.6,30),'RSI Uyumsuzluğu':(1.8,45),'RSI Dönüşü':(1.6,20),
  'EMA Devamı':(1.7,60),'MACD İvmesi':(1.6,30),'Destek Direnç':(1.5,45),
  'Likidite Süpürmesi':(1.8,20),'Birikim Kırılımı':(1.7,45),'EARLY PUMP':(1.9,20),
- 'MOMENTUM LONG':(1.7,15),'PUMP SHORT':(1.9,15),'Haber İvmesi':(2.,15),
+ 'PUMP LONG':(1.8,30),'MOMENTUM LONG':(1.7,15),'PUMP SHORT':(1.9,15),'Haber İvmesi':(2.,15),
  'VWAP Dönüşü':(1.5,20),'Ortalamaya Dönüş':(1.6,20),'Çoklu Trend':(1.8,60),
 }
 
@@ -227,6 +240,8 @@ def evaluate(row,now,news_time=None):
         add('Birikim Kırılımı',buy and b['phase']=='birikim adayı' and m['bos']==1 and flow and x['oi']>0,m['resistance'])
         add('EARLY PUMP',buy and st.eligible(cards[st.EARLY]) and not cards[st.EARLY]['risks']
             and impulse and flow and x['oi']>0,a['avwap'])
+        add('PUMP LONG',buy and cards[st.PUMP]['confirmed'] and st.eligible(cards[st.PUMP])
+            and impulse and flow and x['oi']>0 and f['bos']==1,f['resistance'])
         add('MOMENTUM LONG',buy and cards[st.MOMENTUM]['confirmed'] and impulse,a['ema9'])
         add('PUMP SHORT',not buy and cards[st.FADE]['confirmed'] and impulse,f['high'])
         add('Haber İvmesi',news and impulse and flow and x['oi']>0 and side*x['imbalance']>.12 and

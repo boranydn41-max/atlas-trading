@@ -26,14 +26,19 @@ def dominance(d,now):
 def caption(a,news=None):
     p=a['plan']
     icon='🟢' if a['side']>0 else '🔴'
-    name=escape(a['symbol'].replace('_','/'))
+    name=escape(a['symbol'][:80].replace('_','/'))
     lines=[f"🚀 <b>ATLAS INTELLIGENCE · PAPER</b>",
-           f"{icon} <b>{escape(a['kind'])} · {name} · {'LONG' if a['side']>0 else 'SHORT'}</b>",
-           f"Araştırma {a.get('score','—')}/100 · {p['lev']}x · Net 1:{p['rr']:.2f}",
+           f"{icon} <b>{escape(a['kind'][:120])} · {name} · {'LONG' if a['side']>0 else 'SHORT'}</b>",
+           f"Yön araştırma puanı {escape(str(a.get('score','—'))[:24])}/100 · olasılık değildir · {int(p['lev'])}x · Net 1:{p['rr']:.2f}",
            f"Giriş {min(p['entry'],p['edge']):.8g} – {max(p['entry'],p['edge']):.8g}",
            f"🔴 SL {p['sl']:.8g}   🟢 TP1 {p['tp1']:.8g} · TP2 {p['tp2']:.8g} · TP3 {p['tp3']:.8g}",
            f"Teminat {p['margin']:.3f} · Planlanan risk %{100*p['risk']/a['cash']:.3f}",
            f"⏱ {clock(a['expires'])} TRT son giriş · "+('PROP · Kurallar teyitsiz' if a.get('profile')=='prop' else 'KRİPTO')]
+    minutes=int(a.get('maxMinutes',60))
+    horizon='SCALP' if minutes<=30 else 'SHORT TERM'
+    lines.insert(2,f'<b>{horizon}</b> · azami {minutes} dk')
+    lines.append(f"5m kapanış {a['frame']['c']:.8g} · yapı seviyesi {a['level']:.8g} · bağıl hacim {a['rv']:.2f}x")
+    if a.get('advancedSignal'):lines.append('Maliyet sonrası ileri test filtresi geçti')
     if news:
         title,url=news
         if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url):
@@ -54,7 +59,8 @@ def card_image(a,rows=None):
     pen=ImageDraw.Draw(im)
     @lru_cache(None)
     def font(size,bold):
-        return ImageFont.truetype('DejaVuSans'+('-Bold' if bold else '')+'.ttf',size)
+        try:return ImageFont.truetype('DejaVuSans'+('-Bold' if bold else '')+'.ttf',size)
+        except OSError:return ImageFont.load_default(size=size)
     def line(y,text,size=36,fill=light,bold=False,left=64):
         text=' '.join(str(text).split())[:128]
         while size>26 and pen.textlength(text,font=font(size,bold))>1016-left:size-=2
@@ -110,37 +116,14 @@ def picture(a,rows):
         level=a['level'],**a['plan'])))
 
 def deliver(api,token,chat,text,signal,rows):
-    try:
-        photo=card_image(signal)
-        if rows:
-            from PIL import Image
-            from io import BytesIO
-            try:
-                chart=Image.open(BytesIO(picture(signal,rows)))
-                combined=Image.new('RGB',(1100,2650),'#091321')
-                combined.paste(Image.open(BytesIO(photo)),(10,0))
-                combined.paste(chart,(0,1920))
-                buf=BytesIO()
-                combined.save(buf,'PNG',compress_level=2)
-                photo=buf.getvalue()
-            except (ValueError,KeyError,TypeError,OSError):pass
-    except Exception:
-        try:photo=picture(signal,rows)
-        except Exception:photo=None
-    # Telegram applies its caption limit after HTML parsing.
-    from html import unescape
-    def fits(value):
-        return len(unescape(re.sub('<[^>]*>','',value)).encode('utf-16-le'))<=2048
-    if photo and not fits(text) and signal.get('plan'):
-        lines=text.splitlines()
-        essential=lines[:12]
-        if lines and lines[-1] not in essential:essential.append(lines[-1])
-        # Keep complete HTML lines, never cut inside a tag.
-        compact='\n'.join(essential)
-        if fits(compact):text=compact
-    if photo and fits(text):
-        import atlas_telegram as tg
-        try:return api(token,'sendPhoto',chat_id=chat,caption=text,parse_mode='HTML',photo=photo)
-        except tg.BotError as exc:
-            if 'HTTP 400 ' not in str(exc):raise
-    return api(token,'sendMessage',chat_id=chat,text=text,parse_mode='HTML',link_preview_options={'is_disabled':True})
+    text=caption(signal,signal.get('news'))
+    return api(token,'sendMessage',chat_id=chat,text=text,parse_mode='HTML',
+               disable_notification=False,link_preview_options={'is_disabled':True})
+
+
+def send_chart(api,token,chat,item):
+    data=picture(item['chartSignal'],item['candles'])
+    if not data or len(data)>10_000_000:
+        raise ValueError('chart size')
+    return api(token,'sendPhoto',chat_id=chat,photo=data,disable_notification='true',
+               reply_parameters='{"message_id":%d,"allow_sending_without_reply":true}' % item['parent'])

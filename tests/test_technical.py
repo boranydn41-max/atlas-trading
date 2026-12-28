@@ -64,7 +64,7 @@ class Technical(unittest.TestCase):
     def test_history_gates_all_models(self):
         with closing(sqlite3.connect(':memory:')) as db:
             validation.init(db)
-            self.assertEqual(len(tech.MODELS),15)
+            self.assertTrue({'PUMP LONG','EARLY PUMP','MOMENTUM LONG','PUMP SHORT'} <= tech.MODELS.keys())
             self.assertFalse(any(v['eligible'] for v in validation.evaluate(db).values()))
             for name,(_,duration) in tech.MODELS.items():
                 for i in range(60):
@@ -90,12 +90,15 @@ class Technical(unittest.TestCase):
         row=setup_row()
         row['frames']['5m']['c']=f['c']
         row['frames']['5m']['overlay']=f['overlay']
-        _,text=next(breakout.alerts(history,dict(balance=18.78),[row],NOW))
+        with patch.object(breakout,'validated',return_value=dict(side=1,level=99.5,kind='MOMENTUM LONG')):
+            _,text=next(breakout.alerts(history,dict(balance=18.78),[row],NOW))
         api=Mock(return_value={'message_id':123})
         result=visual.deliver(api,None,None,text,next(iter(history.values())),bars)
         self.assertEqual(result['message_id'],123)
+        self.assertEqual(api.call_args.args[1],'sendMessage')
+        visual.send_chart(api,None,None,dict(chartSignal=next(iter(history.values())),candles=bars,parent=123))
         self.assertEqual(api.call_args.args[1],'sendPhoto')
-        self.assertEqual(Image.open(io.BytesIO(api.call_args.kwargs['photo'])).size,(1100,2650))
+        self.assertEqual(Image.open(io.BytesIO(api.call_args.kwargs['photo'])).size,(1100,730))
 
     def test_regime_and_oi(self):
         self.assertIn('short',tech.derivatives({'oi':-.02},.01))

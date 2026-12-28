@@ -206,8 +206,23 @@ def releases(project,repo):
             items.append(dict(title=entry.findtext('{*}title')[:120],updated=entry.findtext('{*}updated'),url=link))
     cache['news:'+project]=items
 
+def chain_tvl():
+    from atlas_sources import NoRedirect
+    with urllib.request.build_opener(NoRedirect).open('https://api.llama.fi/v2/chains',timeout=8) as res:
+        data=json.loads(res.read(1_000_000))
+    if not isinstance(data,list):raise ValueError('chains')
+    tvl={}
+    for row in data:
+        if not isinstance(row,dict) or not isinstance(row.get('name'),str):continue
+        value=number(row.get('tvl'))
+        if value is not None:tvl[row['name']]=value
+    if not tvl:raise ValueError('empty TVL')
+    cache['chainTVL']=dict(received=time.time(),chains=tvl)
+    return len(tvl)
+
+
 def run():
-    jobs={'Gate':(3600,currencies),'DEX':(300,dex),'GateNews':(600,announcements),
+    jobs={'DeFiLlama':(3600,chain_tvl),'Gate':(3600,currencies),'DEX':(300,dex),'GateNews':(600,announcements),
           'ETH':(3600,lambda:releases('ETH','ethereum/go-ethereum')),
           'BTC':(3600,lambda:releases('BTC','bitcoin/bitcoin')),
           'ICP':(3600,lambda:releases('ICP','dfinity/ic'))}
@@ -216,10 +231,11 @@ def run():
         for name,(period,fn) in jobs.items():
             if time.time()<due.get(name,0):continue
             try:
-                fn()
-                health[name]=dict(t=time.time(),ok=True)
+                count=fn()
+                health[name]=dict(t=time.time(),ok=True,count=count if type(count)==int else None)
             except Exception as e:
-                health[name]=dict(t=time.time(),ok=False,error=type(e).__name__,code=getattr(e,'code',None))
+                old=health.get(name,{})
+                health[name]=dict(t=time.time(),last=old.get('t') if old.get('ok') else old.get('last'),ok=False,error=type(e).__name__,code=getattr(e,'code',None))
             due[name]=time.time()+period
         time.sleep(10)
 
