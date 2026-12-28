@@ -46,7 +46,7 @@ def reserve(now,symbol):
 def clean_numbers(values,keys):
     return {k:v for k in keys if isinstance((v:=values.get(k)),(int,float)) and not isinstance(v,bool) and math.isfinite(v)}
 
-def packet(symbol,now,frames,flow,context,market,kind='early'):
+def packet(symbol,now,frames,flow,context,market,kind='early',official=(),social=None):
     """Allowlist only public fields. Never pass ledger, account data, env or raw logs."""
     public_frames={}
     for label,ttl in (('5m',300),('15m',900),('1h',3600),('4h',14400),('1d',86400)):
@@ -64,7 +64,14 @@ def packet(symbol,now,frames,flow,context,market,kind='early'):
     info={k:str(profile[k])[:240] for k in ('name','description','homepage') if isinstance(profile.get(k),str)}
     cap=profile.get('cap') or {}
     if 0<=now-cap.get('t',0)<3600:info['cap']=clean_numbers(cap,('t','market_cap','fully_diluted_valuation','circulating_supply','max_supply'))
-    return dict(symbol=symbol,kind=kind,asof=datetime.fromtimestamp(now,timezone.utc).isoformat(),coingecko_id=cid,
+    news=[]
+    for item in list(official)[:4]:
+        url=item.get('url')
+        if not safeurl(url):continue
+        news.append(dict(url=url,title=str(item.get('title',''))[:180],source=str(item.get('source',''))[:60],
+                         **clean_numbers(item,('published',))))
+    sampled={k:clean_numbers(v,('current','previous','t')) for k,v in (social or {}).items() if k in ('X','Reddit') and isinstance(v,dict)}
+    return dict(official_matches=news,social_samples=sampled,symbol=symbol,kind=kind,asof=datetime.fromtimestamp(now,timezone.utc).isoformat(),coingecko_id=cid,
         project=info,market=clean_numbers(market,('day','price','volume','spread','move','growth')),
         frames=public_frames,flow=micro)
 
@@ -127,13 +134,14 @@ def offer(payload,now):
 
 def worker(status):
     backoff=0
+    next_call=0
     while True:
         now=time.time()
         m=mode()
         status.setdefault('llmAgent',{}).update(mode=m,t=now,queued=jobs.qsize(),dailyLimit=limit(),model=MODEL)
         if now<backoff:status['llmAgent']['retryAt']=backoff
         else:status['llmAgent'].pop('retryAt',None)
-        if m!='enabled' or now<backoff:
+        if m!='enabled' or now<max(backoff,next_call):
             time.sleep(15)
             continue
         try:_,_,created,payload=jobs.get(timeout=5)
@@ -145,8 +153,9 @@ def worker(status):
             allowed,used=reserve(now,symbol)
             status['llmAgent'].update(used24h=used)
             if not allowed:
-                with lock:recent[symbol]=now
+                next_call=now+60
                 continue
+            next_call=now+60
             output=request(payload)
             finished=time.time()
             with lock:
