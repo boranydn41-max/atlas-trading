@@ -15,6 +15,20 @@ import atlas_research_alerts as research_alerts
 HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /yardim'
 
 
+def research_delivery_state(state,now):
+    """Only a confirmed Telegram receipt starts cooldown; pending is a separate state."""
+    def symbol(key):
+        p=key.split('/')
+        if len(p)==4 and p[:2]==['research','agent']:return p[2]
+        if len(p)==5 and p[:3]==['research','agent','llm']:return p[3]
+        return None
+    sent={}
+    for key,t in state.get('sent',{}).items():
+        s=symbol(key)
+        if s and 0<=now-t<3600:sent[s]=max(t,sent.get(s,0))
+    pending={s for key in state.get('pending',{}) if (s:=symbol(key))}
+    return sent,pending
+
 def urgent_research(card,previous,now):
     if card['kind'] not in (ui.st.EARLY,ui.st.PUMP,ui.st.MOMENTUM):return False
     if card['risks'] or card['need'] or card['score']<85 or not ui.st.eligible(card):return False
@@ -795,10 +809,9 @@ def run(status):
             radar.tracking[z['symbol']]=max(radar.tracking.get(z['symbol'],0),now+120)
         status['earlyBand']=dict(t=now,total=len(candidates),accelerating=sum(z['acceleration'] for z in candidates),
             symbols=[dict(symbol=z['symbol'],day=z['day']) for z in candidates[:30]])
-        if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
-            delivered=state.setdefault('agentDelivered',{})
+            delivered,pending_research=research_delivery_state(state,now)
             by_symbol={row['symbol']:row for row in radar.rank(rows,now)}
             from collections import Counter
             reasons=Counter()
@@ -815,8 +828,11 @@ def run(status):
                     continue
                 ctx=atlas_agent.context(symbol,now)
                 news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
-                if now-delivered.get(symbol,0)<3600:
+                if symbol in delivered:
                     blocked(symbol,'recent_report_cooldown')
+                    continue
+                if symbol in pending_research:
+                    blocked(symbol,'telegram_pending')
                     continue
                 if atlas_llm.mode()=='enabled':
                     if not 0<=now-row.get('checked',0)<90:
@@ -846,11 +862,12 @@ def run(status):
                     key=f"research/agent/{symbol}/{row['bar']}"
                 completed+=1
                 put(key,text,rich=True,priority=1)
-                if key in state['pending'] or key in state['sent']:delivered[symbol]=now
+                if key in state['pending']:pending_research.add(symbol)
                 save()
             status['agentQualified']=dict(t=now,total=completed,band=len(candidates))
             status['agentGates']=dict(t=now,reasons=dict(reasons),symbols=per_symbol,qualified=completed)
-            state['agentDelivered']={k:v for k,v in delivered.items() if now-v<86400}
+            state.pop('agentDelivered',None)  # discard old enqueue-based cooldown
+            if not d:return
             refresh_growth(rows,now)
             catalyst_alert(rows,d,now)
             changed=False
