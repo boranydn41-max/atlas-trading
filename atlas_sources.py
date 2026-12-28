@@ -165,12 +165,12 @@ def cycle(health,update,now):
         if ids:
             import atlas_agent
             names=atlas_agent.mapped(now)
-            early=list(dict.fromkeys(names[z['symbol'][:-5]] for z in atlas_agent.candidates(now) if z['symbol'][:-5] in names))
+            early=list(dict.fromkeys(names[z['symbol'][:-5]] for z in atlas_agent.research_candidates(now) if z['symbol'][:-5] in names))
             caps=discovery.cache.get('caps',{})
             missing=[cid for cid in early if not 0<=now-caps.get(cid,{}).get('t',0)<600]
             page=int(now//14400)%math.ceil(len(ids)/100)
             rotated=ids[100*page:100*page+100]
-            chosen=list(dict.fromkeys(early[:40]+rotated))[:100]
+            chosen=list(dict.fromkeys(missing[:40]+early[:40]+rotated))[:100]
             # New pump candidates can trigger a budgeted batch immediately, not at the next hourly slot.
             if len(research_calls['caps'])<72 and (missing or now-state.get('caps',0)>=1800):
                 jobs.append(('caps','coins/markets?vs_currency=usd&per_page=100&ids='+','.join(chosen),60))
