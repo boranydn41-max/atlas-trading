@@ -11,7 +11,7 @@ FOCUS=('BTC','ETH','XAU','XAG')
 COOLDOWN=1800
 
 def permitted(key):
-    return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/','research/'))
+    return key not in ('critical/probe33','recovery/diagnostic-43-1') and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/','chart/confirmed-break/'))
 
 def crossed(f,one):
     # A wick or a 1m bar contained in the breakout candle cannot confirm.
@@ -124,17 +124,21 @@ def alerts(history,d,rows,now):
                 if st.evidence(s,now)[1]:contexts[s]+=' · resmî proje sürümü'
             except (TypeError,KeyError,ValueError,AttributeError):pass
             if multiple is not None:f=dict(f,valuation=multiple)
-            found.append((s,f,*result,row['micro'],row['contract'],'crypto','—' if candidate else st.evaluate(row,now)[result[2]]['score'],ctx))
+            found.append((s,f,*result,row['micro'],row['contract'],'crypto',st.evaluate(row,now)[(st.MOMENTUM if result[0]>0 else st.SHORT) if candidate else result[2]]['score'],ctx))
     for s,f,side,level,kind,x,m,profile,score,ctx in sorted(found,key=lambda row:row[4]!=st.PUMP):
+        if profile!='crypto' or not f.get('advancedSignal'):continue
         live=[v for v in history.values() if v.get('plan') and not v.get('closed') and not v.get('invalid')
               and (now-v['sent']<=3600 or v.get('profile')=='prop') and (now<v['expires'] or v.get('entered'))]
         if any(v['symbol']==s and v.get('profile','crypto')==profile for v in live):continue
         account=account_for(profile,d,live)
         early=history.get('base/'+s,{})
-        if profile=='crypto' and side>0 and kind==st.LONG and 0<f['t']-early.get('bar',-10000)<=900:
+        if not f.get('advancedSignal') and profile=='crypto' and side>0 and kind==st.LONG and 0<f['t']-early.get('bar',-10000)<=900:
             kind='EARLY PUMP LONG'
         plan=scenarios.scenario(s,kind,side,dict(f,breakLevel=level),x,m,account,now)
-        if not plan:continue
+        if not plan:
+            import atlas_horizons
+            atlas_horizons.reject(s,kind,now)
+            continue
         key=('prop/' if profile=='prop' else '')+s+'/'+str(side)
         old=history.get(key,{})
         if old.get('bar',0)>=f['t']:continue
