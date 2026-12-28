@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /yardim'
 
 
 def urgent_research(card,previous,now):
@@ -21,6 +21,23 @@ def urgent_research(card,previous,now):
     if previous and now-previous['t']<3600:
         return card['score']>=previous['score']+15 or (card['confirmed'] and not previous['confirmed'])
     return True
+
+def research_candidate(row,card,now):
+    """A selective observation, not an entry authorisation."""
+    if not card or card.get('score',0)<60:return False
+    if ui.st.eligible(card) and not card.get('risks'):return True
+    if card['kind'] not in (ui.st.EARLY,ui.st.PUMP,ui.st.MOMENTUM) or card['score']<75:return False
+    x=row.get('micro') or {}
+    f=(row.get('frames') or {}).get('5m') or {}
+    day=x.get('futureDay',x.get('day'))
+    if not isinstance(day,(int,float)) or not 0<=day<=30:return False
+    if not 0<=now-row.get('checked',0)<90 or not 0<=now-f.get('t',0)<300:return False
+    if not 0<=now-x.get('flowTime',0)<90 or not 0<=now-x.get('spotTime',0)<90:return False
+    if (x.get('cvd') or 0)<=0 or (x.get('spotDelta') or 0)<=0 or f.get('rv',0)<1.6:return False
+    if any(not (risk.startswith('eksik dilim ') or risk in ('defter yenilenmeli','türev veya baz eksik')) for risk in card.get('risks',[])):return False
+    p=card.get('parts',{})
+    return all(k in p for k in ('pozitif CVD','spot alım','hacim anomalisi')) and any(k in p for k in ('birikim','daralan bant','yukarı yapı','kırılım','OI artışı'))
+
 
 def report_due(now,slot):
     return int(now//300)!=slot
@@ -190,7 +207,30 @@ def run(status):
                     jobs.put_nowait((key,cmd,arg))
                 continue
             now=time.time()
-            send_pages(key,answer(cmd,arg,tg.snapshot(now),now))
+            if cmd=='/bildirim':
+                with lock:
+                    auto=lambda k:not k.startswith(('cmd/','part/cmd/'))
+                    receipts=[z for z in state.get('receipts',[]) if auto(z['key'])]
+                    pending=sum(auto(k) for k in state['pending'])
+                    failed=sum(auto(k) and now-t<86400 for k,t in state.get('failed',{}).items())
+                    latest=receipts[-1] if receipts else {}
+                diag=status.get('researchScan',{})
+                detail=['📡 ATLAS · BİLDİRİM KONTROLÜ','PAPER · otomatik bildirim tanısı',
+                        'Planlayıcı: '+str(status.get('schedule','başlıyor')),
+                        'Son araştırma turu: '+(notes.stamp(diag['t']) if diag.get('t') else 'henüz yok'),
+                        'İncelenen güncel aday: '+str(diag.get('rows',0)),
+                        'Araştırma filtresini geçen: '+str(diag.get('qualified',0)),
+                        'Teknik kurulumlu aday: '+str(diag.get('technical',0)),
+                        'Kuyrukta otomatik: '+str(pending),
+                        'Son otomatik teslim: '+(notes.stamp(latest['t'])+' · '+latest['key'] if latest else 'kayıt yok'),
+                        '24 saatte kayıtlı otomatik hata: '+str(failed),
+                        'Son süresi dolan: '+str(status.get('expiredDelivery','yok')),
+                        'Son teslim hatası: '+str(status.get('failedDelivery','yok')),
+                        'Telegram: '+str(status.get('telegram','başlıyor')),
+                        'Haber olayları: '+str(status.get('globalNews',{}).get('active',0)),
+                        'Komut yanıtı otomatik sinyal testi değildir.']
+                send_pages(key,ui.esc('\n'.join(detail)))
+            else:send_pages(key,answer(cmd,arg,tg.snapshot(now),now))
             with lock:
                 state['requests'].pop(key,None)
                 save()
@@ -244,7 +284,7 @@ def run(status):
                 save()
             return
         signal=item.get('signal')
-        if (time.time()-item['t']>(10 if signal or key.startswith('research/') else 300) or
+        if (time.time()-item['t']>(10 if signal else 120 if key.startswith('research/') else 300) or
             signal and (time.time()+5>=signal['expires'] or time.time()-signal['sent']+signal['plan']['age']>=15)):
 
             with lock:
@@ -258,11 +298,15 @@ def run(status):
         photo=item['photo']
         file=Path('runtime')/Path(photo).name if photo else None
         if file and (not re.fullmatch(r'chart_\w+\.png',photo) or not file.exists()):
-            with lock:
-                state['pending'].pop(key)
-                status['failedDelivery']=key
-                save()
-            return
+            if signal:
+                with lock:
+                    state['pending'].pop(key)
+                    status['failedDelivery']=key
+                    save()
+                return
+            file=None
+        if file and not signal and len(item['text'].encode('utf-16-le'))//2>1000:
+            file=None
         try:
             if item.get('signal'):
                 import atlas_visual
@@ -272,6 +316,12 @@ def run(status):
         except tg.BotError as exc:
             if 'HTTP 400 ' in str(exc):
                 with lock:
+                    if file and not signal:
+                        state['pending'][key]['photo']=None
+                        status['photoFallback']=key
+                        file.unlink(missing_ok=True)
+                        save()
+                        return
                     state['pending'].pop(key)
                     state.setdefault('failed',{})[key]=time.time()
                     status['failedDelivery']=key
@@ -318,7 +368,8 @@ def run(status):
         order=(ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG,ui.st.FADE,ui.st.SHORT)
         bonuses={ui.st.PUMP:25,ui.st.EARLY:18,ui.st.MOMENTUM:12,ui.st.LONG:10,ui.st.FADE:5,ui.st.SHORT:4}
         severe=('manipülasyon riski','likidite/spread','likidite veya spread','wash trading','tekrarlanan boyutlar')
-        for row in radar.rank(rows,now):
+        ranked=radar.rank(rows,now)
+        for row in ranked:
             if not row.get('symbol','').endswith('_USDT') or not ui.st.future(row):continue
             try:cards=ui.st.evaluate(row,now)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError):continue
@@ -327,7 +378,7 @@ def run(status):
             day=x.get('futureDay',x.get('day'))
             for kind in order:
                 card=cards.get(kind)
-                if not card or not ui.st.eligible(card) or card.get('risks'):continue
+                if not research_candidate(row,card,now):continue
                 repeated=history180.get('count',0)>=2
                 minimum=(50 if repeated else 55) if kind==ui.st.PUMP else (55 if repeated else 60) if kind==ui.st.EARLY else 65 if kind in (ui.st.FADE,ui.st.SHORT) else 60
                 if card.get('score',0)<minimum:continue
@@ -339,6 +390,7 @@ def run(status):
                 if day is not None and 10<=day<=30:bonus+=8
                 choices.append((card['score']+bonus,card['score'],row['checked'],row,card,kind,day,history180))
                 break
+        status['researchScan']=dict(t=now,rows=len(ranked),qualified=len(choices),technical=sum(bool(r.get('setups')) for r in ranked))
         choices.sort(key=lambda item:(-item[0],-item[1],-item[2]))
         for _,score,_,row,card,kind,day,history180 in choices:
             ident=kind+'/'+row['symbol']
@@ -360,6 +412,9 @@ def run(status):
                       additional=' · '.join(k+' ilgi artışı' for k in rising),
                       dominance=atlas_visual.dominance(d,now))
             text=f"🔎 {kind} · {symbol.replace('_','/')} · {score}/100\nAraştırma · Giriş teyidi yok. " + ' · '.join(list(card['parts'])[:4])
+            text+='\nVeri anı: '+notes.stamp(row['checked'])
+            if card.get('need'):text+='\nEksik teyit: '+', '.join(card['need'])
+            if card.get('risks'):text+='\nVeri sınırlaması: '+', '.join(card['risks'])
             filename=None
             try:
                 import hashlib
@@ -385,12 +440,15 @@ def run(status):
         for row in radar.rank(rows,now):
             sym=row['symbol']
             if not row.get('setups') or now-seen.get(sym,0)<1800:continue
-            valid=tech.evaluate(row,now,atlas_global.active.get(sym))
+            # Reuse validated research observations while the closed candle is still current.
+            # Never use this path for an actionable trade.
+            if not 0<=now-row.get('checked',0)<90:continue
+            valid=[s for s in row['setups'] if 0<=now-s.get('at',0)<90]
             if not valid:continue
             setup=next((s for s in valid if s['kind']=='Haber İvmesi'),valid[0])
             if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
             key=f"research/tech/{sym}/{setup['bar']}"
-            text=tech.summary(row,setup).replace('\\n','\n')
+            text=tech.summary(row,setup).replace('\\n','\n')+'\nVeri anı: '+notes.stamp(setup['at'])
             name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
             try:(Path('runtime')/name).write_bytes(research.png(dict(row,strategy=setup['kind'])))
             except (ValueError,OSError,KeyError):name=None
@@ -409,6 +467,8 @@ def run(status):
             for key,msg in incidents(status,d,started,now,state.setdefault('health33',{})):
                 if key.startswith(('critical/','recovery/')):put(key,msg,priority=0)
                 else:audit(state,key,msg,now)
+        import atlas_global
+        atlas_global.drain(put,now)
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
@@ -449,8 +509,6 @@ def run(status):
                 if not candles:candles=d.get('GateREST',{}).get(sym+'5',{}).get('candles')
                 put(uid,text,rich=True,priority=0,signal=signal,candles=candles)
                 changed=True
-            import atlas_global
-            atlas_global.drain(put,now)
             technical_alert(rows,d,now)
             for url,text in atlas_tracking.news(stories,now):
                 if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(will list|trading starts|launches perpetual)\b',text,re.I) and not atlas_global.identify(text):
