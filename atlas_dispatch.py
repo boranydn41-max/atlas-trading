@@ -39,28 +39,31 @@ def research_candidate(row,card,now):
     return all(k in p for k in ('pozitif CVD','spot alım','hacim anomalisi')) and any(k in p for k in ('birikim','daralan bant','yukarı yapı','kırılım','OI artışı'))
 
 
-def growth_context(row,now):
+def growth_context(row,now,reasons=None):
     """Research-only quality gate. Initial thresholds, not calibrated probabilities."""
     import math
     fs=row.get('frames') or {}; x=row.get('micro') or {}
-    if row.get('quality')=='STALE' or not 0<=now-row.get('checked',0)<120:return None
+    def reject(reason):
+        if reasons is not None:reasons[reason]+=1
+        return None
+    if row.get('quality')=='STALE' or not 0<=now-row.get('checked',0)<120:return reject('derin analiz eski')
     f,m,h=(fs.get(k) or {} for k in ('5m','15m','1h'))
     for z,period in ((f,300),(m,900),(h,3600)):
-        if not 0<=now-z.get('t',0)<period:return None
+        if not 0<=now-z.get('t',0)<period:return reject('5m/15m/1h veri eksik/eski')
     def finite(*values):return all(isinstance(v,(int,float)) and math.isfinite(v) for v in values)
     price=f.get('c'); atr=f.get('atr'); vw=f.get('vwap'); day=x.get('futureDay',x.get('day'))
     bid=x.get('bid'); oi=x.get('oi'); cvd=x.get('cvd'); spot=x.get('spotDelta')
-    if not finite(price,atr,vw,day,bid,oi,cvd,spot,f.get('rsi'),m.get('rsi'),h.get('rsi'),f.get('rv'),m.get('adx')):return None
-    if min(price,atr,vw,bid)<=0 or not -5<=day<=30:return None
-    if f['rsi']>=75 or m['rsi']>=78 or h['rsi']>=80 or price>vw+3*atr:return None
-    if x.get('volume',0)<1e6 or x.get('depth',0)<3000 or not 0<=x.get('spread',999)<=12:return None
-    if x.get('repeatRatio',0)>.75 or x.get('negativeCvd') or x.get('buyFading'):return None
-    if not (0<=now-x.get('flowTime',0)<90 and 0<=now-x.get('spotTime',0)<90 and 0<=now-x.get('oiTime',0)<610 and 0<=now-x.get('book_ticker',0)<60):return None
-    if min(cvd,spot)<=0 or not 0<=oi<=.12 or f['rv']>15:return None
-    if abs(x.get('rate') or 0)>.001 or abs(x.get('basis') or 0)>.012:return None
-    if m.get('trend')==-1 or h.get('trend')==-1:return None
+    if not finite(price,atr,vw,day,bid,oi,cvd,spot,f.get('rsi'),m.get('rsi'),h.get('rsi'),f.get('rv'),m.get('adx')):return reject('indikatör/spot/OI verisi eksik')
+    if min(price,atr,vw,bid)<=0 or not -5<=day<=30:return reject('günlük hareket aralık dışında')
+    if f['rsi']>=75 or m['rsi']>=78 or h['rsi']>=80 or price>vw+3*atr:return reject('RSI/VWAP uzama')
+    if x.get('volume',0)<1e6 or x.get('depth',0)<3000 or not 0<=x.get('spread',999)<=12:return reject('likidite/spread')
+    if x.get('repeatRatio',0)>.75 or x.get('negativeCvd') or x.get('buyFading'):return reject('zayıflayan akış/işlem örüntüsü')
+    if not (0<=now-x.get('flowTime',0)<90 and 0<=now-x.get('spotTime',0)<90 and 0<=now-x.get('oiTime',0)<610 and 0<=now-x.get('book_ticker',0)<60):return reject('akış/defter/OI eski')
+    if min(cvd,spot)<=0 or not 0<=oi<=.12 or f['rv']>15:return reject('spot/vadeli/OI yönü veya aşırı hacim')
+    if abs(x.get('rate') or 0)>.001 or abs(x.get('basis') or 0)>.012:return reject('funding/baz aşırılığı')
+    if m.get('trend')==-1 or h.get('trend')==-1:return reject('15m/1h trend ters')
     levels=[z.get('resistance') for z in (f,m,h)]
-    if not all(finite(v) and v>0 for v in levels):return None
+    if not all(finite(v) and v>0 for v in levels):return reject('direnç verisi eksik')
     ref=max(price,bid)
     overhead=min((v for v in levels if v>ref),default=None)
     room=(overhead/ref-1)*100 if overhead else None
@@ -71,10 +74,10 @@ def growth_context(row,now):
     if base and finite(move) and abs(move)<=2 and f['rsi']<68 and 1.15<=f['rv'] and price<=vw+1.5*atr and f.get('bos')!=1:
         return dict(stage='ERKEN BİRİKİM',room=room,flow=x['flowTime'],spot=x['spotTime'])
     # Continuing momentum needs accepted structure, not simply a candle near resistance.
-    if m.get('adx',0)<20 or m.get('trend')!=1 or h.get('trend')!=1:return None
-    if not (f.get('retest')==1 or m.get('retest')==1 or (m.get('bos')==1 and bid>=m['resistance'])):return None
-    if bid<vw or (room is not None and room<max(1.0,100*atr/ref)):return None
-    if f['rv']<1.3:return None
+    if m.get('adx',0)<20 or m.get('trend')!=1 or h.get('trend')!=1:return reject('birikim yok/trend gücü yetersiz')
+    if not (f.get('retest')==1 or m.get('retest')==1 or (m.get('bos')==1 and bid>=m['resistance'])):return reject('kırılım/retest teyitsiz')
+    if bid<vw or (room is not None and room<max(1.0,100*atr/ref)):return reject('VWAP/direnç mesafesi')
+    if f['rv']<1.3:return reject('göreli hacim düşük')
     return dict(stage='TREND DEVAMI',room=room,flow=x['flowTime'],spot=x['spotTime'])
 
 
@@ -342,6 +345,9 @@ def run(status):
                         'Önemli teknik gözlem: '+str(status.get('observationScan',{}).get('qualified',0)),
                         'Birikim/devam ilk örnek: '+str(status.get('growthScan',{}).get('first',0)),
                         'Birikim/devam iki ayrı örnek: '+str(status.get('growthScan',{}).get('ready',0)),
+                        'Birikim engelleri: '+str(status.get('growthScan',{}).get('reasons',{})),
+                        'Öncelikli tekrar taraması: '+str(status.get('priorityRechecks',0)),
+                        'Sürüm testi: '+('teslim edildi' if any(z['key']=='recovery/diagnostic-43-1' for z in receipts) else 'henüz doğrulanmadı'),
                         'Son gözlem turu: '+(notes.stamp(status['observationScan']['t']) if status.get('observationScan',{}).get('t') else 'henüz yok'),
                         'Başlıca filtre engelleri: '+str(diag.get('reasons','henüz yok')),
                         'Kuyrukta otomatik: '+str(pending),
@@ -483,6 +489,8 @@ def run(status):
     growth_ready={}
     growth_checked={}
     def refresh_growth(rows,now):
+        from collections import Counter
+        reasons=Counter()
         growth_ready.clear()
         for sym,sample in list(growth_samples.items()):
             if now-sample['at']>600:
@@ -491,8 +499,10 @@ def run(status):
         for row in radar.rank(rows,now):
             sym=row['symbol']
             if sym in notes.layers.props or sym.rsplit('_',1)[0] in notes.layers.props or not ui.st.future(row):continue
-            try:ev=growth_context(row,now)
-            except (KeyError,TypeError,ValueError,ArithmeticError):continue
+            try:ev=growth_context(row,now,reasons)
+            except (KeyError,TypeError,ValueError,ArithmeticError):
+                reasons['değerlendirme hatası']+=1
+                continue
             if not ev:
                 if row['checked']>growth_checked.get(sym,0) and sym in growth_samples:
                     growth_samples.pop(sym,None)
@@ -503,7 +513,7 @@ def run(status):
             growth_checked[sym]=row['checked']
             radar.tracking[sym]=max(radar.tracking.get(sym,0),now+600)
             if ready:growth_ready[sym]=ev
-        status['growthScan']=dict(t=now,first=len(growth_samples),ready=len(growth_ready))
+        status['growthScan']=dict(t=now,first=len(growth_samples),ready=len(growth_ready),reasons=dict(reasons.most_common(5)))
     def growth_allowed(sym,now,early=False):
         ev=growth_ready.get(sym)
         if not ev:return False
@@ -738,6 +748,8 @@ def run(status):
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
+            if rows and 'recovery/diagnostic-43-1' not in state['sent'] and 'recovery/diagnostic-43-1' not in state['pending'] and 'recovery/diagnostic-43-1' not in state.get('failed',{}):
+                put('recovery/diagnostic-43-1','ATLAS · TEK SEFERLİK SİSTEM TESTİ\nOtomatik planlayıcı ve Telegram teslimat yolu testi.\nGüncel derin aday: '+str(len(radar.rank(rows,now)))+' · Geniş radar: '+str(radar.latest.get('count',0))+'\nBu bir piyasa fırsatı veya işlem sinyali değildir.',priority=0)
             refresh_growth(rows,now)
             catalyst_alert(rows,d,now)
             changed=queue_research(rows,d,now)

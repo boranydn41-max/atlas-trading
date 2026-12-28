@@ -460,7 +460,10 @@ def run(status,err):
             news_focus={**atlas_global.active,**atlas_catalyst.focus(start)}
             news=[s for s,t in news_focus.items() if s in pool and 0<=start-t<=3600 and start-seen.get(s,0)>35]
             news.sort(key=lambda s:seen.get(s,0))
-            targets=list(dict.fromkeys(news[:3]+pump[:2]+cold[:2]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
+            # Reserve early slots for repeat observations before cold rotation.
+            rechecks=[s for s in due if start-seen.get(s,0)>=90 and start-seen.get(s,0)<=600]
+            status['priorityRechecks']=len(rechecks)
+            targets=list(dict.fromkeys(rechecks[:2]+news[:2]+pump[:2]+cold[:2]+rechecks[2:4]+news[2:3]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
             hot=set(hot+pump[:3])
             targets=[s for s in targets if s in hot or start-seen.get(s,0)>=
                      (300 if layers.deep_times.get(s,{}).get('error') in ('history','gap','stale') else 15)]
