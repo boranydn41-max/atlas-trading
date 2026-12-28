@@ -454,6 +454,17 @@ def run(status,err):
                 return score
             pump=sorted((s for s in pool if 'future' in pool[s] and (strategy.pump_priority(priority_row(s)) or s in repeats) and start-seen.get(s,0)>=20),
                         key=lambda s:(-research_rank(s)-min(14,(start-seen.get(s,start-300))/60),seen.get(s,0)))
+            import atlas_research_alerts
+            contract_stamp,active=contract_index
+            band=atlas_research_alerts.early_band(pool,stamp,start,active) if 0<=start-contract_stamp<150 else []
+            # Oldest first within the band; reserve urgent and fair slots independently.
+            due_band=[z for z in band if start-seen.get(z['symbol'],0)>=60]
+            urgent_band=[z['symbol'] for z in due_band if z['acceleration']]
+            fair_band=[z['symbol'] for z in sorted(due_band,key=lambda z:seen.get(z['symbol'],0))]
+            band_slots=list(dict.fromkeys(urgent_band[:1]+fair_band[:3]))[:3]
+            status['earlyBandDeep']=dict(t=start,total=len(band),due=len(due_band),scheduled=band_slots,
+                maxWaitSeconds=max((int(start-seen[z['symbol']]) for z in due_band if z['symbol'] in seen),default=0),
+                neverScanned=sum(z['symbol'] not in seen for z in band))
             cold=sorted((s for s in pool if 'future' in pool[s]),key=lambda s:seen.get(s,0))
             import atlas_global
             import atlas_catalyst
@@ -463,7 +474,7 @@ def run(status,err):
             # Reserve early slots for repeat observations before cold rotation.
             rechecks=[s for s in due if start-seen.get(s,0)>=90 and start-seen.get(s,0)<=600]
             status['priorityRechecks']=len(rechecks)
-            targets=list(dict.fromkeys(rechecks[:2]+news[:2]+pump[:2]+cold[:2]+rechecks[2:4]+news[2:3]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
+            targets=list(dict.fromkeys(band_slots+rechecks[:2]+news[:2]+pump[:2]+cold[:2]+rechecks[2:4]+news[2:3]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
             hot=set(hot+pump[:3])
             targets=[s for s in targets if s in hot or start-seen.get(s,0)>=
                      (300 if layers.deep_times.get(s,{}).get('error') in ('history','gap','stale') else 15)]

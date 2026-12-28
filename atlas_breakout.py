@@ -57,12 +57,11 @@ def focus(a,d,now):
     if not q.get('fresh') or not 0<=now-q.get('book_ticker',0)<8 or not 0<=now-q.get('trades',0)<60:return
     if not st.future(dict(symbol=s,contract=m)) or not 0<=now-m.get('checked',0)<120:return
     frames=st.current({k:d.get('propMinutes',{}).get(a) if n==1 else d.get('GateREST',{}).get(s+str(n)) for n,k in st.layers.periods.items()},now)
-    if len(frames)!=len(st.layers.periods):return
-    f=frames['5m']
-    result=crossed(f,frames['1m'])
+    if not all(k in frames for k in ('5m','15m','1h','4h')):return
+    import atlas_major
+    result=atlas_major.prop_context(frames,now)
     if not result:return
     side,level=result
-    if st.direction(frames)!=side or any(frames[k]['trend']!=side for k in ('1m','15m')):return
     if q.get('pressure',0)*side<=0 or q.get('imbalance',0)*side<-.35 or side*q.get('rate',0)>.001:return
     if (q.get('bid' if side>0 else 'ask',level)-level)*side<=0:return
     if not notes.risk(d,now).startswith('Takvim') or d.get('macro',{}).get('calendar',[0,0])[1]:return
@@ -71,8 +70,10 @@ def focus(a,d,now):
     if metal:
         from atlas_core import regime
         if d.get('macro',{}).get(a+'_OPEN',[0,0])[1]!=1 or regime(now) in ('holiday','weekend'):return
-    if not st.prop(a,d,now)['confirmed']:return
-    return s,f,side,level,'LONG' if side>0 else 'SHORT'
+        dx=d.get('TradingView',{}).get('DXY')
+        if not dx or not 0<=now-dx[0]<900:return
+    f=dict(frames['15m'],periodMinutes=15)
+    return s,f,side,level,'PROP 15M LONG' if side>0 else 'PROP 15M SHORT'
 
 def account_for(profile,d,live):
     import atlas_prop
@@ -102,16 +103,15 @@ def alerts(history,d,rows,now):
         item=focus(asset,d,now)
         if item:
             sym=item[0]
-            found.append((*item,d['GateWS'][sym],d['GateContracts'][sym],'prop',st.prop(asset,d,now)['score'],{}))
+            found.append((*item,d['GateWS'][sym],d['GateContracts'][sym],'prop','—',{}))
     for row in radar.rank(rows,now):
         s=row['symbol']
-        if s in ('XAU_USDT','XAG_USDT'):continue
+        if s in ('BTC_USDT','ETH_USDT','XRP_USDT','XAU_USDT','XAG_USDT'):continue
         import atlas_technical,atlas_validation
         candidate=validated(row,d,now)
-        result=assess(row,d,now)
-        if result and result[2] in atlas_technical.MODELS:
-            result=None
-        if candidate:result=candidate['side'],candidate['level'],candidate['kind']
+        # Legacy altcoin 5m breakout is not a validated trading model.
+        # It can still be examined via research/analysis commands.
+        result=(candidate['side'],candidate['level'],candidate['kind']) if candidate else None
         if result:
             f=row['frames']['5m']
             if candidate:
@@ -160,7 +160,7 @@ def alerts(history,d,rows,now):
         radar.tracking[s]=now+3600
         frame={k:f[k] for k in ('c','t','support','resistance','vwap','rsi','bos','retest','choch','overlay') if k in f}
         a=dict(bar=f['t'],sent=now,uid=uid,level=level,sl=plan['sl'],side=side,symbol=s,
-               expires=min(now+300,f['t']+300),plan=plan,rv=f['rv'],cash=account['balance'],profile=profile,score=score,
+               expires=min(now+300,f['t']+60*f.get('periodMinutes',5)),periodMinutes=f.get('periodMinutes',5),plan=plan,rv=f['rv'],cash=account['balance'],profile=profile,score=score,
                day=x.get('futureDay',x.get('day')),cap=ctx.get('cap') or {},
                dominance=atlas_visual.dominance(d,now),
                frame=frame,kind=kind)
@@ -170,7 +170,7 @@ def alerts(history,d,rows,now):
         if a['expires']-now<12:continue
         import atlas_history
         a['repeat']=atlas_history.context(s,now)
-        a['additional']=contexts.get(s,'') if profile=='crypto' else 'Firma kuralları doğrulanmadı'
+        a['additional']=contexts.get(s,'') if profile=='crypto' else '15m yapı + sonraki 5m kapanışı · yeni modelin getirisi ve firma kuralları doğrulanmadı'
         if news:a['additional']=news[0]+(' · '+a['additional'] if a['additional'] else '')
         a['facts']={k:x[k] for k in ('cvd','pressure','oi','rate','spotDelta','spread') if x.get(k) is not None}
         history[key]=a

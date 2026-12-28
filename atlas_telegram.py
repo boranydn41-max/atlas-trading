@@ -117,7 +117,7 @@ def api(token,method,**args):
     if method=='sendPhoto':
         tag=uuid.uuid4().hex
         photo=args.pop('photo')
-        body=''.join(f'--{tag}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k,v in args.items())
+        body=''.join(f'--{tag}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{json.dumps(v) if isinstance(v,(dict,list,bool)) else v}\r\n' for k,v in args.items())
         body+=(f'--{tag}\r\nContent-Disposition: form-data; name="photo"; filename="atlas.png"\r\nContent-Type: image/png\r\n\r\n')
         payload=body.encode()+photo+f'\r\n--{tag}--\r\n'.encode()
         mime='multipart/form-data; boundary='+tag

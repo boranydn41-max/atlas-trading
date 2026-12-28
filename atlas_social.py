@@ -55,29 +55,44 @@ def fetch(source,token,symbol):
 samples={}
 def worker(status):
     import atlas_radar as radar,atlas_discovery as discovery
-    index=0
+    attempts={}
+    cooldown={}
     while True:
         time.sleep(60)
         now=time.time()
         names=mapping(discovery.cache,now)
         stamp,pool=radar.universe
-        import atlas_catalyst
+        import atlas_catalyst,atlas_research_alerts
         focus=atlas_catalyst.focus(now)
-        candidates=sorted((s for s in pool if s.endswith('_USDT') and 'future' in pool[s] and s[:-5] in names),
-                           key=lambda s:(s in focus,radar.strategy.pump_priority(pool[s])),reverse=True)
+        contract_stamp,active=radar.contract_index
+        band=atlas_research_alerts.early_band(pool,stamp,now,active) if 0<=now-contract_stamp<150 else []
+        early={z['symbol']:z for z in band}
+        candidates=[s for s in pool if s.endswith('_USDT') and 'future' in pool[s] and s[:-5] in names
+                    and (s in early or s in focus or radar.strategy.pump_priority(pool[s])>0)]
         health={}
         for source,var in [('X','ATLAS_X_BEARER'),('Reddit','ATLAS_REDDIT_BEARER')]:
             token=os.getenv(var)
             if not token:health[source]='no credential';continue
-            if not candidates or not 0<=now-stamp<90:health[source]='no verified mapping';continue
-            s=candidates[index%min(10,len(candidates))]
+            if now<cooldown.get(source,0):health[source]='rate/auth backoff';continue
+            if not candidates or not 0<=now-stamp<90:health[source]='no fresh verified mapping';continue
+            # Prioritize the early band and rotate fairly rather than sampling a fixed top ten.
+            ordered=sorted(candidates,key=lambda s:(s not in early,attempts.get((s,source),0),
+                           not early.get(s,{}).get('acceleration',False),s not in focus,s))
+            s=ordered[0]
+            attempts[s,source]=now
             try:
                 posts=fetch(source,token,s[:-5])
                 result=measure(posts,s[:-5],names[s[:-5]],time.time())
-                samples[s,source]=dict(t=now,**result)
+                samples[s,source]=dict(t=time.time(),**result)
                 health[source]='sampled'
-            except Exception as exc:health[source]=getattr(exc,'code',type(exc).__name__)
-        index+=1
+            except Exception as exc:
+                code=getattr(exc,'code',None)
+                health[source]=code or type(exc).__name__
+                if code in (401,403,429):cooldown[source]=now+(900 if code in (401,403) else 300)
+        attempts={k:t for k,t in attempts.items() if now-t<86400}
+        status['earlySocial']=dict(t=now,total=len(band),mapped=sum(z['symbol'][:-5] in names for z in band),
+            sampled={src:sum(0<=now-(samples.get((sym,src),{}).get('t') or 0)<900 for sym in early) for src in ('X','Reddit')},
+            perSourceBudget='one request per cycle; API access required')
         status['social']=dict(utc=now,sources=health)
         storage.atomic('runtime/attention.json',dict(status=status['social'],samples={'/'.join(k):v for k,v in samples.copy().items() if now-v['t']<900}))
 

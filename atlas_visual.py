@@ -34,6 +34,15 @@ def caption(a,news=None):
            f"🔴 SL {p['sl']:.8g}   🟢 TP1 {p['tp1']:.8g} · TP2 {p['tp2']:.8g} · TP3 {p['tp3']:.8g}",
            f"Teminat {p['margin']:.3f} · Planlanan risk %{100*p['risk']/a['cash']:.3f}",
            f"⏱ {clock(a['expires'])} TRT son giriş · "+('PROP · Kurallar teyitsiz' if a.get('profile')=='prop' else 'KRİPTO')]
+    facts=a.get('facts') or {}
+    frame=a.get('frame') or {}
+    lines.extend(['━━━━━━━━━━━━━━━',
+                  f"<b>📊 Teknik kanıt · {a.get('periodMinutes',5)}m</b>",
+                  f"RSI {num(frame.get('rsi'),'.1f')} · Göreli hacim {num(a.get('rv'),'.2f')}×",
+                  f"CVD {num(facts.get('cvd'))} · OI {num(facts.get('oi'))} · Spot akış {num(facts.get('spotDelta'))}",
+                  f"Destek {num(frame.get('support'))} · Direnç {num(frame.get('resistance'))}",
+                  'Araştırma puanı başarı olasılığı değildir.'])
+    if a.get('additional'):lines.append(escape(str(a['additional'])[:220]))
     if news:
         title,url=news
         if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url):
@@ -105,42 +114,21 @@ def picture(a,rows):
     for t,o,h,l,c,v in rows:
         if not all(math.isfinite(z) for z in (t,o,h,l,c,v)) or not 0<l<=min(o,c)<=max(o,c)<=h or v<0:
             raise ValueError('invalid bar')
-    return research.png(dict(symbol=a['symbol'],contract=True,frames={'5m':f},chart=rows,signal=dict(
+    label=str(a.get('periodMinutes',5))+'m'
+    return research.png(dict(symbol=a['symbol'],contract=True,interval=label,frames={label:f},chart=rows,signal=dict(
         kind=a['kind'],direction='LONG' if a['side']==1 else 'SHORT',profile=a.get('profile','crypto'),
         level=a['level'],**a['plan'])))
 
 def deliver(api,token,chat,text,signal,rows):
+    """Deliver the real text first. Chart is optional and never retries the text."""
+    result=api(token,'sendMessage',chat_id=chat,text=text,parse_mode='HTML',
+               disable_notification=False,link_preview_options={'is_disabled':True})
     try:
-        photo=card_image(signal)
-        if rows:
-            from PIL import Image
-            from io import BytesIO
-            try:
-                chart=Image.open(BytesIO(picture(signal,rows)))
-                combined=Image.new('RGB',(1100,2650),'#091321')
-                combined.paste(Image.open(BytesIO(photo)),(10,0))
-                combined.paste(chart,(0,1920))
-                buf=BytesIO()
-                combined.save(buf,'PNG',compress_level=2)
-                photo=buf.getvalue()
-            except (ValueError,KeyError,TypeError,OSError):pass
+        photo=picture(signal,rows)
+        api(token,'sendPhoto',chat_id=chat,photo=photo,
+            caption='Atlas · gerçek kapanmış mum grafiği',disable_notification=True,
+            reply_parameters={'message_id':result['message_id']})
     except Exception:
-        try:photo=picture(signal,rows)
-        except Exception:photo=None
-    # Telegram applies its caption limit after HTML parsing.
-    from html import unescape
-    def fits(value):
-        return len(unescape(re.sub('<[^>]*>','',value)).encode('utf-16-le'))<=2048
-    if photo and not fits(text) and signal.get('plan'):
-        lines=text.splitlines()
-        essential=lines[:12]
-        if lines and lines[-1] not in essential:essential.append(lines[-1])
-        # Keep complete HTML lines, never cut inside a tag.
-        compact='\n'.join(essential)
-        if fits(compact):text=compact
-    if photo and fits(text):
-        import atlas_telegram as tg
-        try:return api(token,'sendPhoto',chat_id=chat,caption=text,parse_mode='HTML',photo=photo)
-        except tg.BotError as exc:
-            if 'HTTP 400 ' not in str(exc):raise
-    return api(token,'sendMessage',chat_id=chat,text=text,parse_mode='HTML',link_preview_options={'is_disabled':True})
+        # Main delivery already succeeded. Never turn a chart failure into a signal retry.
+        result=dict(result,atlas_chart_failed=True)
+    return result
