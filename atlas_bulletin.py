@@ -41,7 +41,7 @@ def ranked(now,rows=None):
     return groups
 
 def verdict(c):
-    if not st.eligible(c):return 'ELENDİ'
+    if not st.eligible(c):return 'Teyit yok'
     if c['confirmed']:return 'İZLE · araştırma teyitli, paper açılışı ayrı'
     return 'TEYİT BEKLENİYOR' if c['need'] or c['risks'] else 'İZLE'
 
@@ -176,7 +176,7 @@ def report(d,now):
     rows=radar.rank(radar.latest.get('rows',[]),now)
     groups=ranked(now,rows)
     changes=[esc(t) for ts,t in list(notes.updates) if 0<=now-ts<=300]
-    sections=[bold('ATLAS 3.3 · PAPER · '+notes.stamp(now)),'Puanlar araştırma önceliğini gösterir.']
+    sections=[bold('ATLAS INTELLIGENCE 4.0 · PAPER · '+notes.stamp(now)),'Puanlar araştırma önceliğini gösterir.']
     if phase=='partial':sections[1]+=' '+reason
     sections.extend(short_list(k,groups[k]) if rows else bold(title(k))+' · Güncel analiz bekleniyor.' for k in KINDS)
     sections.extend([bold('🥇 XAU / XAG / BTC / ETH analizleri · PROP')+'\n'+'\n'.join(prop(a,d,now,True) for a in st.layers.props)+'\nGate metalleri spot fiyatlardan ayrışabilir.',

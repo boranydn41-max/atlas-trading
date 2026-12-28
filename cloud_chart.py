@@ -44,6 +44,16 @@ def render(r,step):
         d.line((x,y(h),x,y(l)),fill=col,width=2)
         ya,yb=sorted((y(o),y(c)));d.rectangle((x-w/2,ya,x+w/2,max(ya+2,yb)),fill=col)
         d.rectangle((x-w/2,610-60*v/maxvol,x+w/2,610),fill=col)
+    overlay={z[0]:z[1:] for z in f.get('overlay',[])}
+    points=[overlay.get(z[0]+step) for z in rows]
+    if len(points)>1 and all(points):
+        strategy=signal.get('kind') or r.get('strategy','')
+        bands=strategy in ('Bollinger Squeeze','Ortalamaya Dönüş')
+        for j in ([1,2] if bands else [0]):
+            d.line([(x0+(i+.5)*dx,max(110,min(530,y(z[j])))) for i,z in enumerate(points)],fill=BLUE if bands else GOLD,width=2)
+        text((850,555),'BB 20/2' if bands else 'EMA 20',17,BLUE if bands else GOLD)
+        d.line([(x0+(i+.5)*dx,610-z[3]*.6) for i,z in enumerate(points)],fill=WHITE,width=2)
+        text((850,584),f'RSI14 {points[-1][3]:.1f}',17,WHITE)
     # Collision-free right labels with connectors to exact price.
     ordered=sorted(levels,key=lambda z:y(z[1])); pos=[]
     for label,v,col in ordered:pos.append(max(y(v),pos[-1]+29 if pos else 120))

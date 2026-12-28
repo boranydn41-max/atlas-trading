@@ -5,7 +5,7 @@ from collections import Counter,defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import storage
 
-periods={1:'1m',5:'5m',15:'15m',60:'1h',240:'4h',1440:'1d'}
+from atlas_technical import PERIODS as periods
 props=('XAU','XAG','BTC','ETH')
 history={}
 gate_lock=threading.Lock()

@@ -4,7 +4,7 @@ from decimal import Decimal as D
 from datetime import datetime, timezone
 
 TF={5:15,15:60,60:240,240:1440}
-INTERVAL={5:'5m',15:'15m',60:'1h',240:'4h',1440:'1d'}
+INTERVAL={5:'5m',15:'15m',30:'30m',60:'1h',240:'4h',1440:'1d'}
 
 def regime(t):
     d=datetime.fromtimestamp(t,timezone.utc)

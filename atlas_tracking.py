@@ -78,7 +78,7 @@ def news(state,now):
         if seen is not None:
             for item in items:
                 if item['url'] in seen:continue
-                if group=='Gate' and not re.search(r'\blist(?:ing|s|ed)?\b|launch|premiere|delist|trading start',item['title'],re.I):continue
+                if group=='Gate' and not re.search(r'\blist(?:ing|s|ed)?\b|launch|premiere|delist|trading start|unlock|vesting|partnership|collaboration|migration|upgrade',item['title'],re.I):continue
                 try:
                     t=datetime.fromisoformat(item.get('release') or item['updated'])
                     if not t.tzinfo:t=t.replace(tzinfo=timezone.utc)
@@ -87,5 +87,5 @@ def news(state,now):
                         continue
                     if now-t.timestamp()>86400:continue
                 except (ValueError,TypeError,KeyError):continue
-                yield item['url'],group+' · '+item['title']+'\n'+item['url']
+                yield item['url'],group+' · '+t.astimezone(timezone.utc).strftime('%d.%m.%Y %H:%M UTC')+' · '+item['title']+'\n'+item['url']
         state[group]=list(dict.fromkeys([url for url in links if url not in deferred]+(seen or [])))[:250]

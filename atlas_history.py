@@ -16,7 +16,18 @@ def features(seq,i):
     prior=seq[i-24:i]
     baseline=statistics.mean(x[2] for x in prior)
     closes=[x[1] for x in prior]
-    return dict(day=100*(seq[i][1]/seq[i-24][1]-1),rv=seq[i][2]/baseline if baseline else None,
+    # Count contiguous closes inside a 5% range, capped at 72 hours.
+    low=high=seq[i][1]
+    hours=0
+    for j in range(i,max(-1,i-72),-1):
+        stamp,c,v=seq[j]
+        if stamp!=seq[i][0]-(i-j)*H or v<=0:break
+        low,high=min(low,c),max(high,c)
+        if high>low*1.05:break
+        hours+=1
+    base=sum(x[2] for x in prior[:18])/18
+    return dict(accumulationHours=hours,volume6hRatio=sum(x[2] for x in prior[18:])/6/base if base else None,
+                day=100*(seq[i][1]/seq[i-24][1]-1),rv=seq[i][2]/baseline if baseline else None,
                 width=100*(max(closes)/min(closes)-1),breakout=seq[i][1]>max(closes),
                 fundamental=None)
 
@@ -90,7 +101,7 @@ def summary(seq,end):
     valid=[e for e in events if e['start']>=end-WINDOW and e['confirmed']<=end]
     current=features(seq,len(seq)-1) if seq and seq[-1][0]==end else {}
     compare={}
-    for field in ('day','rv','width'):
+    for field in ('day','rv','width','accumulationHours','volume6hRatio'):
         vals=[e['before'][field] for e in valid if e['before'].get(field)!=None]
         if vals and current.get(field)!=None:
             compare[field]=dict(priorMedian=statistics.median(vals),current=current[field])
@@ -141,6 +152,36 @@ def fundamentals(db,s,at):
                     (s,at-86400,at,at)).fetchall()
     return sorted({source for _,source in rows}) or None
 
+def similarity(record):
+    # Queue ranking only. No impact on confirmation or risk.
+    if not record or record.get('count',0)<2:return 0
+    votes=0
+    for name in ('width','volume6hRatio','accumulationHours'):
+        pair=record.get('comparison',{}).get(name)
+        if pair and pair['priorMedian']>0 and .75<=pair['current']/pair['priorMedian']<=1.25:
+            votes+=1
+    return votes if votes>=2 else 0
+
+def capture(db,rows,now):
+    samples=[]
+    for row in rows:
+        x=row['micro']
+        if not (row.get('contract') and 0<=now-x.get('oiTime',0)<=610
+                and 0<=now-x.get('book_ticker',0)<15 and x.get('openInterest') and x.get('rate') is not None):continue
+        samples.append((row['symbol'],int(now)//H,int(now),x['openInterest'],x['rate']))
+    with db:
+        db.executemany('insert or replace into derivatives values(?,?,?,?,?)',samples)
+
+def enrich_event(db,s,event):
+    at=event['start']-H
+    before=event['before']
+    before['fundamental']=fundamentals(db,s,at)
+    before['catalysts']=[dict(published=t,source=k,url=url) for t,k,url in db.execute(
+        'select published,source,url from evidence where s=? and published between ? and ? and observed<=? order by published desc limit 5',(s,at-86400,at,at))]
+    before['derivatives']=[dict(t=t,oi=oi,funding=rate) for t,oi,rate in db.execute(
+        'select t,oi,rate from derivatives where s=? and slot between ? and ? and t between ? and ? order by t',
+        (s,at//H-24,at//H,at-86400,at))]
+
 def observe(db,now):
     import atlas_discovery as discovery,re
     from datetime import datetime
@@ -174,10 +215,15 @@ def worker(status):
     with closing(sqlite3.connect(folder/'cache.sqlite')) as db:
         db.execute('create table if not exists candles(s text,t integer,c real,v real,primary key(s,t)) without rowid')
         db.execute('create table if not exists evidence(s text,url text,published integer,observed integer,source text,primary key(s,url)) without rowid')
-        refreshed=0
+        db.execute('create table if not exists derivatives(s text,slot integer,t integer,oi real,rate real,primary key(s,slot)) without rowid')
+        refreshed=sampled=saved=0
         while True:
             now=time.time()
+            if now-sampled>=10:
+                capture(db,radar.latest.get('rows',[]),now)
+                sampled=now
             if now-refreshed>=300:
+                db.execute('delete from derivatives where slot<?',((now-WINDOW)//H-25,))
                 observe(db,now)
                 refreshed=now
             stamp,active=radar.contract_index
@@ -199,7 +245,7 @@ def worker(status):
                 seq=update(db,s,end)
                 item=summary(seq,end)
                 for event in item['events']:
-                    event['before']['fundamental']=fundamentals(db,s,event['start']-H)
+                    enrich_event(db,s,event)
                 item['current']['fundamental']=fundamentals(db,s,end)
                 item['comparison']['fundamental']=dict(current=item['current']['fundamental'],
                     before=[e['before']['fundamental'] for e in item['events']])
@@ -209,13 +255,47 @@ def worker(status):
                 records[s]=dict(asOf=end,last=item['last'] or 0,hours=item['hours'],count=item['count'],
                                 oldest=min((e['start'] for e in item['events']),default=0),threeX=item['threeX'],file=key+'.json',comparison=item['comparison'])
                 if item['count']>=2 and item['last']==end:watch[s]=records[s]
-                storage.atomic(path,dict(utc=time.time(),records=records,watchlist=sorted(watch)))
+                if now-saved>=30 or len(targets)==1:
+                    storage.atomic(path,dict(utc=time.time(),records=records,watchlist=sorted(watch)))
+                    saved=now
             except Exception as e:
                 due[s]=time.time()+1800
                 status['pump180Error']=dict(symbol=s,type=type(e).__name__,code=getattr(e,'code',None))
                 if getattr(e,'code',None)==429:time.sleep(max(120,int(e.headers.get('Retry-After') or 120)))
                 else:time.sleep(10)
-            time.sleep(.1)
+            time.sleep(.5)
+
+
+def report(arg,now):
+    from datetime import datetime,timezone
+    import hashlib
+    def day(t):
+        return datetime.fromtimestamp(t,timezone.utc).strftime('%d.%m.%Y %H:%M')
+    if not arg:
+        names=sorted((s for s in watch.copy() if context(s,now)),key=lambda s:-watch.get(s,{}).get('count',0))
+        return '180 gün · tekrar radarı · /tekrar BTC\n'+(', '.join(names[:40]) or 'Güncel, doğrulanmış tekrar yok.')
+    s=arg.split()[0].upper().removesuffix('_USDT')+'_USDT'
+    path=ROOT/'pump180'/(hashlib.sha256(s.encode()).hexdigest()[:24]+'.json')
+    try:data=json.loads(path.read_bytes())
+    except (OSError,ValueError):return s+' · Geçmiş henüz alınamadı.'
+    if data['symbol']!=s or not 0<=now-data['asOf']<2*H+60:return s+' · Geçmiş güncel değil.'
+    lines=[f"{s} · {data['hours']}/4320 saat · {data['count']} bağımsız hareket · UTC"]
+    for e in reversed(data['events']):
+        b=e['before']
+        lines.append(f"{day(e['start'])} → {day(e['peakTime'])} · +%{e['risePct']:.1f} · {e['durationHours']} saat")
+        ratio=b.get('volume6hRatio')
+        lines.append(f"Birikim {b.get('accumulationHours','—')} saat · 6s/18s hacim "+(f'{ratio:.2f}×' if ratio is not None else '—'))
+        samples=b.get('derivatives',[])
+        if samples:
+            a,z=samples[0],samples[-1]
+            lines.append(f"OI {a['oi']:.5g} → {z['oi']:.5g} · Funding {a['funding']:.3%} → {z['funding']:.3%} ({len(samples)} gözlem)")
+        else:lines.append('Tarihsel OI ve funding yok.')
+        for item in b.get('catalysts',[]):
+            lines.append(f"{day(item['published'])} · {item['source']} · {item['url']}")
+    for k,label in [('width','Bant %'),('volume6hRatio','Hacim oranı'),('accumulationHours','Birikim (saat)')]:
+        pair=data['comparison'].get(k)
+        if pair:lines.append(f"{label} · geçmiş medyan {pair['priorMedian']:.2f} / şimdi {pair['current']:.2f}")
+    return '\n'.join(lines)
 
 def context(s,now):
     item=watch.get(s)

@@ -2,6 +2,7 @@
 import math,os
 
 def leverage(asset,kind):
+    if 'PUMP' in kind:return 10
     if asset=='BTC':return 20
     if asset in ('XAU','XAG','EURUSD','GBPUSD'):return 100
     if asset=='ETH':return int(os.getenv('ATLAS_ETH_LEVERAGE','10'))
@@ -40,9 +41,12 @@ def scenario(sym,kind,side,f,x,m,d,now):
         cost=max(price,edge)*(spread+2*slip+2*fee+rate)
         # Stress closing fees and higher maintenance on a short price move.
         buffer=1/lev-(mm+fee)*1.02
-        mark=float(x.get('mark',price))
+        mark=float(x['mark'])
         if not math.isfinite(mark) or mark<=0 or abs(mark-price)/price>=buffer*.2:return
-        if loss/min(price,edge)>.02 or loss+cost>=.75*buffer*min(price,edge) or cost>=.5*dist:return
+        # Worst entry, current adverse mark gap and an additional 25% buffer.
+        gap=max(0,side*(price-mark))
+        if buffer<=0 or gap+loss+cost>=.75*buffer*min(price,edge):return
+        if loss/min(price,edge)>.02 or cost>=.5*dist:return
         used=risk_used(d)+d.get('signalRisk',0)
         budget=min(cash*.0025,cash*.01-used)
         available=cash*.95-d.get('signalMargin',0)-sum(p.get('margin',p['entry']*p['qty']) for p in d.get('positions',{}).values())
@@ -56,7 +60,7 @@ def scenario(sym,kind,side,f,x,m,d,now):
         return dict(entry=price,edge=edge,sl=price-side*dist,tp1=price+side*dist,
             tp2=price+side*2*dist,tp3=price+side*3*dist,
             rr=rr,qty=qty,contracts=size,margin=qty*max(price,edge)/lev,risk=qty*(loss+cost),
-            costBp=1e4*cost/price,lev=lev,age=int(now-x['book_ticker']),barAge=int(now-f['t']))
+            liquidationBufferPct=100*(buffer-(gap+loss+cost)/min(price,edge)),costBp=1e4*cost/price,lev=lev,age=int(now-x['book_ticker']),barAge=int(now-f['t']))
     except (TypeError,ValueError,KeyError,OverflowError,ZeroDivisionError):return
 
 def render(p):

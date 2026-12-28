@@ -88,9 +88,9 @@ def details(d,now):
     tv=d.get('TradingView',{})
     def value(n):
         row=tv.get(f'USDT.D:{n}')
-        if not row or row[3]!="CRYPTOCAP:USDT.D" or not 0<=now-row[0]<60*n+120:return '—'
+        if not row or row[3]!="CRYPTOCAP:USDT.D" or not 0<=now-row[0]<60*n:return '—'
         return f'{row[2]:.5g} ({int(now-row[0])} sn)'
-    lines=['TradingView · USDT.D RSI14 (70/30) '+' · '.join(f'{label} {value(n)}' for label,n in zip(('5m','15m','1h','4h'),(5,15,60,240)))]
+    lines=['TradingView · USDT.D RSI14 (70/30) '+' · '.join(f'{label} {value(n)}' for label,n in zip(('5m','15m','1h','4h','1D'),(5,15,60,240,1440)))]
     for k in ('BTC.D','DXY','TOTAL','TOTAL2','TOTAL3'):
         row=tv.get(k)
         if row:lines.append(f'TV {k} {row[1]:.6g} · {int(now-row[0])} sn')

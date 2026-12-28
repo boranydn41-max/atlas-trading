@@ -65,7 +65,11 @@ def bars(rows,side,n,now,chart=None):
     if fs[-1]['t']!=end:raise ValueError('stale')
     if fs[-1]['warm']<60 or fs[-10]['t']!=end-9*step:raise ValueError('gap')
     if chart is not None:
-        chart.extend(out[-min(60,fs[-1]['warm']):])
+        chart.extend(out[-min(130 if n==1 else 60,fs[-1]['warm']):])
+    import atlas_technical
+    atlas_technical.enrich(out,fs)
+    if n==5:
+        fs[-1]['overlay']=[[f['t'],f['ema'][0],*f['bb'],f['rsi']] for f in fs[-60:]]
     return fs
 
 def returns(fs):
@@ -156,7 +160,7 @@ def book(s,m):
         askDepth=a,bidDepth=bv,imbalance=(bv-a)/(bv+a),spread=1e4*(ask-bid)/bid,
         rate=num(m['funding_rate']),mark=num(m['mark_price']))
 
-@lru_cache(maxsize=768)
+@lru_cache(maxsize=192)
 def closed_bars(base,s,n,end):
     params={'contract':s} if base==F else {'currency_pair':s}
     raw=get(base+'candlesticks',interval=layers.periods[n],limit=220,**params)
@@ -171,15 +175,17 @@ def detail(s,row):
     side=F if 'future' in row else S
     params={'contract':s} if side==F else {'currency_pair':s}
     chart=[]
+    minutes=[]
     snapshot=time.time()
     def series(n,base=side,args=params):
         end=int(snapshot-3)//(60*n)*(60*n)
         data,buf=closed_bars(base,s,n,end)
         if n==5 and base==side:chart.extend(buf)
+        if n==1 and base==side:minutes[:]=buf
         return data
     fs=series(5)
     multi={'5m':fs[-1]}
-    for n in (15,60,240,1440):
+    for n in (15,30,60,240,1440):
         try:multi[INTERVAL[n]]=series(n)[-1]
         except (ValueError,KeyError,IndexError,OSError):multi[INTERVAL[n]]=None
     try:multi['1m']=series(1)[-1]
@@ -236,6 +242,7 @@ def detail(s,row):
         t=max(vals,default=0)
         if 0<=time.time()-t<=610 and vals.get(t-300):
             x['oiTime']=t
+            x['openInterest']=vals[t]
             x['oi']=vals[t]/vals[t-300]-1
             last=next(z for z in stats if int(z['time'])==t)
             x['liquidations']={k:last.get(k) for k in ('long_liq_usd','short_liq_usd')}
@@ -292,6 +299,15 @@ def detail(s,row):
         if not atlas_notes.qualify(result):
             result['state']=WAIT
             result['risks'].append('tükenme teyidi yetersiz')
+    if m:
+        import atlas_technical,atlas_validation,atlas_global,queue
+        try:
+            stamp=time.time()
+            result['setups']=atlas_technical.evaluate(result,stamp,atlas_global.active.get(s))
+            atlas_validation.jobs.put_nowait((s,stamp,minutes,result['setups']))
+        except queue.Full:result['validation']='queue full'
+        except (KeyError,IndexError,TypeError,ValueError,ArithmeticError) as exc:
+            result['technicalError']=type(exc).__name__
     return result,returns(fs)
 
 core_returns={}
@@ -361,7 +377,7 @@ def run(status,err):
     try:layers.deep_times.update(json.loads(log.read_bytes()))
     except (ValueError,OSError):pass
     seen.update({s:v['attempt'] for s,v in layers.deep_times.items()})
-    workers=ThreadPoolExecutor(6)
+    workers=ThreadPoolExecutor(3)
     started=time.time()
     successful=set()
     first_seen={}
@@ -423,20 +439,26 @@ def run(status,err):
             focus=[a+'_USDT' for a in layers.props if a+'_USDT' in pool]
             hot=[s for s in leaders if start-seen.get(s,0)>15 and any(
                 abs(v['move'])>=.5 or v['growth']>=.005 or v.get('burst') for v in pool[s].values())]
-            import atlas_social,atlas_history
+            import atlas_social,atlas_history,atlas_flow
+            bursts=atlas_flow.live_candidates(pool,start)
+            def priority_row(s):
+                return {**pool[s],**bursts.get(s,{})}
             repeats={s for s in atlas_history.watch if s in pool and 'future' in pool[s] and atlas_history.context(s,start)}
             def research_rank(s):
-                score=strategy.pump_priority(pool[s])
+                score=strategy.pump_priority(priority_row(s))
                 if s in repeats:
-                    score+=3
+                    score+=3+atlas_history.similarity(atlas_history.context(s,start))
                 if any(z.get('rising') for z in atlas_social.context(s,start).values()):score+=1
                 if context.get(s,{}).get('project'):score+=1
                 if s in layers.highlights and start-layers.highlights[s]<300:score+=2
                 return score
-            pump=sorted((s for s in pool if 'future' in pool[s] and (strategy.pump_priority(pool[s]) or s in repeats) and start-seen.get(s,0)>=20),
+            pump=sorted((s for s in pool if 'future' in pool[s] and (strategy.pump_priority(priority_row(s)) or s in repeats) and start-seen.get(s,0)>=20),
                         key=lambda s:(-research_rank(s)-min(14,(start-seen.get(s,start-300))/60),seen.get(s,0)))
             cold=sorted((s for s in pool if 'future' in pool[s]),key=lambda s:seen.get(s,0))
-            targets=list(dict.fromkeys(pump[:3]+cold[:2]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
+            import atlas_global
+            news=[s for s,t in atlas_global.active.items() if s in pool and 0<=start-t<=3600 and start-seen.get(s,0)>35]
+            news.sort(key=lambda s:seen.get(s,0))
+            targets=list(dict.fromkeys(news[:3]+pump[:2]+cold[:2]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
             hot=set(hot+pump[:3])
             targets=[s for s in targets if s in hot or start-seen.get(s,0)>=
                      (300 if layers.deep_times.get(s,{}).get('error') in ('history','gap','stale') else 15)]
@@ -453,7 +475,7 @@ def run(status,err):
             jobs={}
             queue=iter(targets)
             while True:
-                while len(jobs)<6 and time.time()-start<22:
+                while len(jobs)<3 and time.time()-start<22:
                     s=next(queue,None)
                     if s is None:break
                     jobs[workers.submit(detail_retry,s,pool[s])]=s

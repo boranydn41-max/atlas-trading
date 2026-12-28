@@ -7,7 +7,8 @@ from atlas_core import TF,math
 KEYS='DXY USDT.D BTC.D TOTAL TOTAL2 TOTAL3 SPX NASDAQ VIX US02Y US10Y REAL FED CPI PPI PCE NFP calendar ETF regulation whale exchange_in exchange_out onchain unlock supply project listing geopolitics industrial XAU_OPEN XAG_OPEN news'.split()
 TV={'TVC:DXY':'DXY','TVC:US02Y':'US02Y','TVC:US10Y':'US10Y','SP:SPX':'SPX','NASDAQ:IXIC':'NASDAQ','CBOE:VIX':'VIX',**{'CRYPTOCAP:'+k:k for k in KEYS[1:6]}}
 TV.update({f'{vendor}:{pair}':pair for vendor in ('FX','OANDA','FOREXCOM') for pair in ('EURUSD','GBPUSD')})
-KEYS.extend(('EURUSD','GBPUSD'))
+KEYS.extend(('EURUSD','GBPUSD','BRENT','WTI'))
+TV.update({'TVC:UKOIL':'BRENT','TVC:USOIL':'WTI'})
 def connect(path='atlas.sqlite'):
     db=sqlite3.connect(path,timeout=10)
     db.executescript("""pragma journal_mode=WAL;
@@ -28,11 +29,20 @@ def accept(db,z,now):
         with db:db.execute('insert or ignore into news values(?,?,?,?,?,?,?,?,?)',(ident,t,src,z.get('asset','ALL'),z['importance'],z['bias'],int(z.get('verified') is True),title,now))
         return
     v=float(z['value'])
-    r=float(z['rsi']) if key in ('USDT.D','EURUSD','GBPUSD') else None
+    r=float(z['rsi']) if key in ('USDT.D','EURUSD','GBPUSD') and z.get('rsi') is not None else None
+    if key in ('EURUSD','GBPUSD') and r is None:raise ValueError()
     if key in ('EURUSD','GBPUSD') and (src not in TV or not 0<=r<=100):raise ValueError()
-    if n not in TF or not math.isfinite(v):raise ValueError()
+    if n not in (1,*TF,1440) or not math.isfinite(v):raise ValueError()
     if src in TV and (t%(n*60) or now-t>120 or v<=0 or (key.endswith('.D') and v>100)):raise ValueError()
-    if key=='USDT.D' and (src!='CRYPTOCAP:USDT.D' or not 0<v<=100 or not 0<=r<=100):raise ValueError()
+    if key=='USDT.D' and (src!='CRYPTOCAP:USDT.D' or not 0<v<=100 or (r is not None and not 0<=r<=100)):raise ValueError()
+    if key=='USDT.D' and r is None:
+        from atlas_watch import rsi14
+        rows=db.execute('select t,value from feed where key=? and source=? and n=? and verified=1 and t<? and received<=? order by t desc limit 249',(key,src,n,t,now))
+        values=[v]
+        for ts,value in rows:
+            if ts!=t-len(values)*n*60:break
+            values.append(value)
+        r=rsi14(values[::-1])
     with db:db.execute('insert or ignore into feed values(?,?,?,?,?,?,?,?)',(key,n,t,v,r,src,int(src in TV or z.get('verified') is True),now))
 
 def serve():
@@ -40,6 +50,7 @@ def serve():
     if len(secret)<24:
         print('Webhook kapali | ATLAS_HOOK >=24')
         return
+    host='0.0.0.0' if os.getenv('ATLAS_TV_PUBLIC')=='1' else '127.0.0.1'
     db=connect()
     class Handle(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
@@ -48,10 +59,13 @@ def serve():
                 self.connection.settimeout(3)
                 size=int(self.headers['Content-Length'])
                 if not 0<size<=8192 or self.path not in ('/alert','/tv'):raise ValueError()
+                if host!='127.0.0.1' and self.path!='/tv':raise ValueError()
                 z=json.loads(self.rfile.read(size))
                 if not secrets.compare_digest(secret,z.pop('token')):raise ValueError()
-                if self.path=='/tv' and (z.get('source') not in TV or set(z)!={'source','n','t','rsi','value'}):raise ValueError()
+                if self.path=='/tv' and (z.get('source') not in TV or set(z)-{'rsi'}!={'source','n','t','value'}):raise ValueError()
                 if z.get('source') in ('FED','ECB'):raise ValueError()
+                if self.path=='/tv' and (type(z['n']) is not int or type(z['t']) is not int
+                        or isinstance(z['value'],bool) or isinstance(z.get('rsi'),bool)):raise ValueError()
                 accept(db,z,time.time())
                 if self.path=='/tv':health['tvLastAccepted']=time.time()
                 self.send_response(204)
@@ -61,16 +75,17 @@ def serve():
             self.end_headers()
     class LocalServer(HTTPServer):
         allow_reuse_address=False
-    try:server=LocalServer(('127.0.0.1',8787),Handle)
+    try:server=LocalServer((host,8787),Handle)
     except OSError as exc:
         health['hook']='error '+str(exc.errno)
         return
-    health['hook']='127.0.0.1:8787/tv'
+    health['hook']=host+':8787/tv'
     server.serve_forever()
 
 def context(db,t):
     data={}
     for k,n,ts,v,r,src in db.execute('select key,n,t,value,rsi,source from feed where verified=1 and t between ? and ? and received<=? order by t',(t-86400,t,t)):
+        if k=='USDT.D' and (r is None or t-ts>=n*60):continue
         if t-ts<= (60 if k.endswith('_OPEN') else n*60+120 if src in TV else max(900,n*60+120)):
             data[k+(':'+str(n) if k=='USDT.D' else '')]=[ts,v,r,src]
     news=db.execute('select t,source,asset,importance,bias,verified,title from news where t between ? and ? and received<=? order by t desc limit 30',(t-21600,t,t)).fetchall()

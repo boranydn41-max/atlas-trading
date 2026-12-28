@@ -191,7 +191,7 @@ def announcements():
     items=[]
     for a in res['data']['list']:
         title=' '.join(a['title'].split())[:200]
-        if re.search(r'list(?:ing|s|ed)?\b|launch|premiere|delist|trading start|perpetual',title,re.I):
+        if re.search(r'list(?:ing|s|ed)?\b|launch|premiere|delist|trading start|perpetual|unlock|vesting|partnership|collaboration|migration|upgrade',title,re.I):
             items.append(dict(title=title,release=a['release_time'],url='https://www.gate.com/announcements/article/'+str(int(a['id']))))
     storage.atomic(ROOT/'listing_news.json',dict(utc=time.time(),items=items))
     cache['listings']=items

@@ -6,7 +6,7 @@ EARLY,LONG,SHORT,FADE,PROP='EARLY PUMP','LONG','SHORT','PUMP SHORT','PROP'
 PUMP='PUMP LONG'
 MOMENTUM='MOMENTUM LONG'
 ICONS={PUMP:'🔥',MOMENTUM:'📈',EARLY:'🚀',LONG:'🟢',SHORT:'🔴',FADE:'📉',PROP:'🥇'}
-BANDS=((85,'Öncelikli'),(75,'Güçlü'),(60,'İzleme'),(0,'Elendi'))
+BANDS=((85,'Öncelikli'),(75,'Güçlü'),(60,'İzleme'),(0,'Yetersiz veri veya puan'))
 WATCH,STRONG=BANDS[2][0],BANDS[1][0]
 MAX_MOVE={'5':1,'15':2,'60':4,'240':7,'1440':10}
 RV_EARLY,RV_TREND,COMPRESS,EXTENSION=1.6,1.15,.8,20
@@ -42,7 +42,7 @@ def card(kind,checks,missing=(),risks=()):
                 confirmed=not need and not risks and value>=STRONG)
 
 def current(frames,now):
-    return {k:f for n,k in layers.periods.items() if (f:=frames.get(k)) and 0<=now-f['t']<n*60+3}
+    return {k:f for n,k in layers.periods.items() if (f:=frames.get(k)) and 0<=now-f['t']<n*60}
 
 def direction(fs):
     votes=[fs[k]['trend'] for k in ('1h','4h','1d') if k in fs]
@@ -79,7 +79,11 @@ def pump_priority(row):
     band=10<=x['day']<=30
     burst=(x.get('burst') or {}).get('cvd',0)>0
     accumulation=x['growth']>=.005 and abs(x['move'])<1
-    return 4*int(band)+2*int(burst)+2*int(accumulation)+int(x['move']>=.5)
+    spot=row.get('spot',{})
+    joint=burst and (spot.get('burst') or {}).get('cvd',0)>0
+    early=x['day']<30 and x['growth']>=.005 and 0<=x['move']<1
+    score=5*band+3*burst+2*accumulation+3*joint+2*early+int(x['move']>=.5)
+    return max(0,score-5) if x['day']>=70 else score
 
 def evaluate(r,now):
     fs=current(r['frames'],now)
@@ -87,10 +91,10 @@ def evaluate(r,now):
     if r.get('quality')=='STALE' or not f or not 0<=now-r['checked']<150:return {}
     x=r['micro']
     has_fut=future(r)
-    flow=0<=now-x.get('flowTime',r['checked'])<=90
+    flow=0<=now-x.get('flowTime',0)<=90 and x.get('cvd') is not None
     cvd=x.get('cvd',0) if flow else 0
-    spot=x.get('spotDelta',0) if flow and 0<=now-x.get('spotTime',r['checked'])<=90 else 0
-    oi=x.get('oi') if has_fut and 0<=now-x.get('oiTime',r['checked'])<=610 else None
+    spot=x.get('spotDelta',0) if flow and 0<=now-x.get('spotTime',0)<=90 else 0
+    oi=x.get('oi') if has_fut and 0<=now-x.get('oiTime',0)<=610 else None
     rate=x.get('rate') if has_fut else None
     upper=direction(fs)
     change=r.get('changes',{})
@@ -101,10 +105,11 @@ def evaluate(r,now):
     except (TypeError,ValueError,KeyError,AttributeError,IndexError):
         dex,news=False,False
     risks=[]
+    if x.get('imbalance') is None or x.get('depth',0)<=0:risks.append('defter eksik')
     if not flow:risks.append('akış eski')
-    if has_fut and (x.get('spotDelta') is None or not 0<=now-x.get('spotTime',r['checked'])<=90):
+    if has_fut and (x.get('spotDelta') is None or not 0<=now-x.get('spotTime',0)<=90):
         risks.append('spot akış eksik veya eski')
-    if len(fs)<6:risks.append('eksik dilim '+','.join(k for k in layers.periods.values() if k not in fs))
+    if len(fs)<len(layers.periods):risks.append('eksik dilim '+','.join(k for k in layers.periods.values() if k not in fs))
     if x.get('spread',999)>12 or x.get('depth',0)<3000 or x.get('volume',0)<1e6:risks.append('likidite veya spread')
     if x.get('repeatRatio',0)>.75 or f['rv']>15 or f['atr']/f['c']>.045:risks.append('olağandışı işlem')
     if has_fut and (oi is None or rate is None or x.get('basis') is None):risks.append('türev veya baz eksik')
@@ -140,12 +145,13 @@ def evaluate(r,now):
     pumpchecks={**momentum,'birikim':r.get('priorCompression',1)<COMPRESS,
         'yukarı yapı':f['bos']==1 or f['retest']==1,'10–30':10<=x.get('futureDay',x.get('day',0))<=30}
     blockers=buying.copy()
+    if x.get('futureDay',x.get('day',0))>=70:blockers.append('günlük hareket uzamış')
     if not accelerating or f['rsi']>=82 or (change.get('5') or 0)>6:blockers.append('ivme veya uzama')
     liquid=x.get('liquidations') or {}
     if any(float(v or 0)>x.get('volume',0)*.001 for v in liquid.values()):blockers.append('likidasyon şoku')
     out[PUMP]=card(PUMP,pumpchecks,risks=blockers)
     guard=buying.copy()
-    if upper<0 or f['rsi']>=85 or f['macd'][2]<=0 or (change.get('5') or 0)>8:
+    if x.get('futureDay',x.get('day',0))>=70 or upper<0 or f['rsi']>=85 or f['macd'][2]<=0 or (change.get('5') or 0)>8:
         guard.append('ters trend veya aşırı ivme')
     out[MOMENTUM]=card(MOMENTUM,momentum,risks=guard)
     checks={**general,'üst yön':upper==-1,'destek kırıldı':down,
@@ -160,6 +166,10 @@ def evaluate(r,now):
     if not any(checks[k] for k in ('negatif ayrışma','OI çözülmesi','yüksek fonlama')):need.append('tükenme')
     if not (f['bos']==-1 or f['choch']==-1 or (f.get('previousBos')==-1 and f['retest']==-1)):
         need.append('negatif yapı kırılımı')
+    if not down or f['macd'][2]>=0 or f['rsi']>=50:
+        need.append('destek kaybı ve negatif momentum')
+    if not (f.get('previousBos')==-1 or f['bos']==-1):
+        need.append('destek altında kapanış')
     out[FADE]=card(FADE,checks,need,selling)
     return out
 
@@ -169,7 +179,7 @@ def eligible(c):
     if kind==PUMP:return not c['need'] and not c['risks']
     if kind==MOMENTUM:return not c['need'] and not c['risks']
     if kind==EARLY:return all(k in p for k in REQUIRED[kind]) and not c['need'] and 'hareket uzamış' not in c['risks']
-    if kind==FADE:return 'uzama' in p and 'negatif CVD' in p and any(k in p for k in ('tepe süpürmesi','başarısız kırılım','aşağı CHoCH'))
+    if kind==FADE:return not c['need'] and not c['risks'] and 'uzama' in p and 'negatif CVD' in p and any(k in p for k in ('tepe süpürmesi','başarısız kırılım','aşağı CHoCH'))
     if kind==SHORT:return 'destek kırıldı' in p and 'negatif CVD' in p and 'negatif momentum' in p
     return 'yukarı yapı' in p and 'üst yön' in p and 'momentum' in p and 'pozitif CVD' in p and 'uzama' not in c['risks']
 
@@ -188,7 +198,7 @@ def prop(a,d,now):
         'makro mevcut':all(isinstance(p.get(k),dict) and 0<=now-p[k]['checked']<1800 for k in ('FRED:DGS10','FRED:DFEDTARU'))}
     from atlas_notes import risk
     risks=[] if risk(d,now).startswith('Takvim') else ['haber penceresi']
-    if len(fs)<6:risks.append('dilim eksik')
+    if len(fs)<len(layers.periods):risks.append('dilim eksik')
     if a in ('XAU','XAG'):
         dx=d.get('TradingView',{}).get('DXY')
         if not dx or not 0<=now-dx[0]<900:risks.append('DXY teyidi yok')
