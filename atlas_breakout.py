@@ -11,7 +11,9 @@ FOCUS=('BTC','ETH','XAU','XAG')
 COOLDOWN=1800
 
 def permitted(key):
-    return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/','research/'))
+    if key.startswith('research/'):
+        return key.startswith(('research/agent/','research/major/','research/catalyst/'))
+    return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/'))
 
 def crossed(f,one):
     # A wick or a 1m bar contained in the breakout candle cannot confirm.
@@ -113,6 +115,14 @@ def alerts(history,d,rows,now):
         # It can still be examined via research/analysis commands.
         result=(candidate['side'],candidate['level'],candidate['kind']) if candidate else None
         if result:
+            fs=st.current(row.get('frames',{}),now)
+            f15=fs.get('15m',{})
+            side=result[0]
+            # No isolated 5m entry, and no chasing extremely extended RSI.
+            if f15.get('trend')!=side or not 32<=f15.get('rsi',-1)<=72:continue
+            if side<0 and (f15.get('bos')!=-1 and f15.get('retest')!=-1 or st.direction(fs)!=-1):continue
+            if side<0 and fs.get('5m',{}).get('rsi',0)<30:continue
+
             f=row['frames']['5m']
             if candidate:
                 floor,_=atlas_technical.MODELS[candidate['kind']]

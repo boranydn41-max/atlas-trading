@@ -760,71 +760,37 @@ def run(status):
                 else:audit(state,key,msg,now)
         import atlas_global
         atlas_global.drain(put,now)
-        # Early research is independent of portfolio snapshots and confirmed entry filters.
-        with radar.scan_lock:
-            pump_stamp,pump_pool=radar.universe
-            contract_stamp,active=radar.contract_index
-        with lock:
-            early_history=state.setdefault('earlyBandAlerts',{})
-            if (0<=now-contract_stamp<150 and 0<=now-pump_stamp<=45 and pump_stamp>state.get('earlyBandStamp',0)):
-                candidates=research_alerts.early_band(pump_pool,pump_stamp,now,active)
-                events=list(research_alerts.early_events(candidates,early_history,now))
-                status['earlyBand']=dict(t=now,total=len(candidates),accelerating=sum(z['acceleration'] for z in candidates),
-                    qualified=len(events),symbols=[dict(symbol=z['symbol'],day=z['day'],accelerating=z['acceleration']) for z in candidates[:30]])
-                if events:
-                    import atlas_catalyst,atlas_social,atlas_discovery
-                    caps=atlas_discovery.fundamentals(now)
-                    for z,level in events[:3]:
-                        symbol=z['symbol']
-                        key=f'research/early-band/{symbol}/{level}/{int(pump_stamp)}'
-                        news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
-                        news=sorted({n['url']:n for n in news}.values(),key=lambda n:n['published'],reverse=True)
-                        text=research_alerts.early_text(z,pump_stamp,news,
-                            atlas_social.context(symbol,now),caps.get(symbol[:-5]))
-                        put(key,text,rich=True,priority=1)
-                        if key in state['pending'] or key in state['sent']:
-                            early_history[symbol]=dict(t=now,level=level,key=key)
-                            radar.tracking[symbol]=now+3600
-                state['earlyBandStamp']=pump_stamp
-                state['earlyBandAlerts']={k:v for k,v in early_history.items() if now-v['t']<86400}
-                save()
+        import atlas_agent,atlas_catalyst,atlas_discovery,atlas_social
+        candidates=atlas_agent.candidates(now)
+        for z in candidates:
+            radar.tracking[z['symbol']]=max(radar.tracking.get(z['symbol'],0),now+120)
+        status['earlyBand']=dict(t=now,total=len(candidates),accelerating=sum(z['acceleration'] for z in candidates),
+            symbols=[dict(symbol=z['symbol'],day=z['day']) for z in candidates[:30]])
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
-            # One meaningful evidence update after a delivered early event, not a routine digest.
-            followups=state.setdefault('earlyEvidenceSent',{})
-            for row in radar.rank(rows,now):
-                symbol=row['symbol']
-                old=state.get('earlyBandAlerts',{}).get(symbol,{})
-                if not old or not 0<=now-old['t']<1800 or old.get('key') not in state['sent']:continue
-                if followups.get(symbol)==old['t'] or not 0<=now-row.get('checked',0)<90:continue
-                x=row.get('micro') or {}
-                f=(row.get('frames') or {}).get('5m') or {}
-                import atlas_catalyst,atlas_discovery
+            delivered=state.setdefault('agentDelivered',{})
+            by_symbol={row['symbol']:row for row in radar.rank(rows,now)}
+            completed=0
+            for z in candidates:
+                symbol=z['symbol']
+                row=by_symbol.get(symbol)
+                if not row:continue
+                ctx=atlas_agent.context(symbol,now)
                 news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
-                current_flow=0<=now-x.get('flowTime',0)<90 and 0<=now-x.get('spotTime',0)<90
-                current_frame=0<=now-f.get('t',0)<300
-                current_oi=0<=now-x.get('oiTime',0)<610 and isinstance(x.get('oi'),(int,float))
-                if not current_frame or not isinstance(f.get('rv'),(int,float)):continue
-                if not (news or (current_flow and current_oi and f['rv']>=1.5 and (x.get('cvd') or 0)>0 and (x.get('spotDelta') or 0)>0)):continue
-                from html import escape
-                def measured(v):return f'{v:.5g}' if isinstance(v,(int,float)) else '—'
-                text='🔬 <b>ATLAS · ERKEN ARAŞTIRMA GÜNCELLEMESİ</b>\n<b>'+escape(symbol.replace('_','/'))+'</b>\n'
-                text+='5m göreli hacim '+measured(f['rv'])+'× · RSI '+measured(f.get('rsi'))+' · ADX '+measured(f.get('adx'))+'\n'
-                text+='CVD '+measured(x.get('cvd') if current_flow else None)+' · Spot akış '+measured(x.get('spotDelta') if current_flow else None)+' · OI değişim oranı '+measured(x.get('oi') if current_oi else None)+'\n'
-                text+=escape(research_brief(row,d,now))+'\nGüncel araştırma; giriş veya işlem önerisi değildir.'
-                key=f'research/early-evidence/{symbol}/{int(old["t"])}'
+                text=atlas_agent.report(row,z,now,ctx,news,atlas_social.context(symbol,now))
+                if not text:continue
+                completed+=1
+                if now-delivered.get(symbol,0)<3600:continue
+                key=f"research/agent/{symbol}/{row['bar']}"
                 put(key,text,rich=True,priority=1)
-                if key in state['pending'] or key in state['sent']:followups[symbol]=old['t']
-                state['earlyEvidenceSent']={k:t for k,t in followups.items() if now-t<86400}
+                if key in state['pending'] or key in state['sent']:delivered[symbol]=now
                 save()
-                break
-
-            if rows and 'recovery/diagnostic-43-1' not in state['sent'] and 'recovery/diagnostic-43-1' not in state['pending'] and 'recovery/diagnostic-43-1' not in state.get('failed',{}):
-                put('recovery/diagnostic-43-1','ATLAS · TEK SEFERLİK SİSTEM TESTİ\nOtomatik planlayıcı ve Telegram teslimat yolu testi.\nGüncel derin aday: '+str(len(radar.rank(rows,now)))+' · Geniş radar: '+str(radar.latest.get('count',0))+'\nBu bir piyasa fırsatı veya işlem sinyali değildir.',priority=0)
+            status['agentQualified']=dict(t=now,total=completed,band=len(candidates))
+            state['agentDelivered']={k:v for k,v in delivered.items() if now-v<86400}
             refresh_growth(rows,now)
             catalyst_alert(rows,d,now)
-            changed=queue_research(rows,d,now)
+            changed=False
             # Research notifications are not entry authorisations.
             with radar.scan_lock:
                 stamp,pool=radar.universe
@@ -865,8 +831,7 @@ def run(status):
                 if not candles:candles=d.get('GateREST',{}).get(sym+str(period),{}).get('candles')
                 put(uid,text,rich=True,priority=0,signal=signal,candles=candles)
                 changed=True
-            technical_alert(rows,d,now)
-            observation_alert(rows,d,now)
+            # Legacy directional research is available on demand only.
             for url,text in atlas_tracking.news(stories,now):
                 if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(will list|trading starts|launches perpetual)\b',text,re.I) and not atlas_global.identify(text):
                     put('verified-news/gate/'+url.split('/')[-1],text,priority=1)

@@ -7,16 +7,21 @@ import storage, atlas_radar as gate
 
 ROOT=Path('runtime')
 DEX='https://api.dexscreener.com/'
-CHAINS={'ETH':'ethereum','BSC':'bsc','SOL':'solana','BASE':'base','ARBITRUM':'arbitrum',
+CHAINS={'SUI':'sui','ETH':'ethereum','BSC':'bsc','SOL':'solana','BASE':'base','ARBITRUM':'arbitrum',
         'ARBITRUMONE':'arbitrum','OP':'optimism','MATIC':'polygon','POLYGON':'polygon','AVAX_C':'avalanche'}
-CG={'ethereum':'ethereum','binance-smart-chain':'bsc','solana':'solana','base':'base',
+CG={'sui':'sui','ethereum':'ethereum','binance-smart-chain':'bsc','solana':'solana','base':'base',
     'arbitrum-one':'arbitrum','optimistic-ethereum':'optimism','polygon-pos':'polygon','avalanche':'avalanche'}
 cache={}
 health={}
 
 def identity(chain,address):
     if not isinstance(address,str):return None
-    if chain=='solana':
+    if chain=='sui':
+        parts=address.split('::')
+        if len(parts)!=3 or not re.fullmatch(r'0x[0-9a-fA-F]{1,64}',parts[0]) or not int(parts[0],16):return None
+        if not all(re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',p) for p in parts[1:]):return None
+        address='0x'+parts[0][2:].lower().zfill(64)+'::'+parts[1]+'::'+parts[2]
+    elif chain=='solana':
         alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
         if not 32<=len(address)<=44 or not all(c in alphabet for c in address):return None
         v=0
