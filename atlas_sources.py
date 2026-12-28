@@ -161,6 +161,8 @@ def cycle(health,update,now):
         if ids:
             page=int(now//14400)%math.ceil(len(ids)/100)
             jobs.append(('caps','coins/markets?vs_currency=usd&per_page=100&ids='+','.join(ids[100*page:100*page+100]),14400))
+    if spare>math.ceil(horizon/supply_period)+math.ceil(horizon/3600)+50:
+        jobs.append(('trending','search/trending',3600))
     for name,endpoint,period in jobs:
         if len(calls)>=int(LIMIT*.98):break
         slot=int(now//period)*period
@@ -174,6 +176,10 @@ def cycle(health,update,now):
             checked=time.time()
             if name=='catalog':discovery.cg_catalog(payload)
             elif name=='caps':discovery.cg_caps(payload,checked)
+            elif name=='trending':
+                items={entry['item']['id']:dict(name=entry['item'].get('name')) for entry in payload.get('coins',[])[:20] if isinstance(entry.get('item',{}).get('id'),str)}
+                discovery.cache['trending']=dict(t=checked,items=items)
+                health['cgTrending']=dict(t=checked,count=len(items))
             elif name=='supply':
                 discovery.cg_caps(payload,checked)
                 update(payload,checked)

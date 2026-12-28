@@ -61,8 +61,10 @@ def worker(status):
         now=time.time()
         names=mapping(discovery.cache,now)
         stamp,pool=radar.universe
+        import atlas_catalyst
+        focus=atlas_catalyst.focus(now)
         candidates=sorted((s for s in pool if s.endswith('_USDT') and 'future' in pool[s] and s[:-5] in names),
-                           key=lambda s:radar.strategy.pump_priority(pool[s]),reverse=True)
+                           key=lambda s:(s in focus,radar.strategy.pump_priority(pool[s])),reverse=True)
         health={}
         for source,var in [('X','ATLAS_X_BEARER'),('Reddit','ATLAS_REDDIT_BEARER')]:
             token=os.getenv(var)

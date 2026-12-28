@@ -8,6 +8,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 import atlas_feeds as feeds
+import atlas_catalyst as catalyst
 import storage
 
 # Transmission channels. Signs are conditional scenarios, not probabilities.
@@ -294,10 +295,11 @@ def worker(status):
     try:
         saved=json.loads(path.read_bytes())
         events=saved['events']
+        catalyst.events.update(saved.get('catalysts',{}))
         outbox.update(saved.get('pending',{}))
     except (OSError,ValueError,KeyError):events={}
     samples=deque(maxlen=110)
-    due=dict.fromkeys(feeds.FEEDS,0)
+    due=dict.fromkeys((*feeds.FEEDS,'OKX'),0)
     headers={k:{} for k in due}
     running={}
     with ThreadPoolExecutor(2) as pool:
@@ -315,13 +317,15 @@ def worker(status):
             for src in sorted(due,key=due.get):
                 if len(running)>=2:break
                 if due[src]<=now and src not in running:
-                    running[src]=pool.submit(feeds.fetch,src,headers[src])
+                    running[src]=pool.submit(catalyst.fetch_okx,headers[src]) if src=='OKX' else pool.submit(feeds.fetch,src,headers[src])
             for k,src in [('listings','Gate'),('news:BTC','BTC'),('news:ETH','ETH'),('news:ICP','ICP')]:
                 for z in discovery.cache.get(k,[])[:25]:
                     try:articles.append(dict(source=src,title=z['title'],url=z['url'],published=feeds.stamp(z.get('release') or z['updated'])))
                     except (KeyError,ValueError,TypeError):continue
             events={k:e for k,e in events.items() if 0<=now-e['published']<86400}
-            dirty=False
+            stamp,universe=radar.universe
+            dirty=catalyst.ingest(articles,universe,now) if 0<=now-stamp<150 else False
+            status['catalystNews']=dict(active=len(catalyst.focus(now)),checked=now)
             for item in articles:
                 try:e=ingest(events,item,now)
                 except (ValueError,TypeError,KeyError):continue
@@ -349,5 +353,5 @@ def worker(status):
                 dirty |= before!=len(e['observations'])
             status['globalNews']=dict(sources=health.copy(),active=len(live),checked=now)
             if dirty or not path.exists() or now-path.stat().st_mtime>=60:
-                storage.atomic(path,dict(events=events,pending=outbox.copy(),utc=now))
+                storage.atomic(path,dict(events=events,catalysts=catalyst.events.copy(),pending=outbox.copy(),utc=now))
             time.sleep(3)
