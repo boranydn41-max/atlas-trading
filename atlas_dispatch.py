@@ -781,7 +781,7 @@ def run(status):
                             atlas_social.context(symbol,now),caps.get(symbol[:-5]))
                         put(key,text,rich=True,priority=1)
                         if key in state['pending'] or key in state['sent']:
-                            early_history[symbol]=dict(t=now,level=level)
+                            early_history[symbol]=dict(t=now,level=level,key=key)
                             radar.tracking[symbol]=now+3600
                 state['earlyBandStamp']=pump_stamp
                 state['earlyBandAlerts']={k:v for k,v in early_history.items() if now-v['t']<86400}
@@ -794,7 +794,7 @@ def run(status):
             for row in radar.rank(rows,now):
                 symbol=row['symbol']
                 old=state.get('earlyBandAlerts',{}).get(symbol,{})
-                if not old or not 0<=now-old['t']<1800:continue
+                if not old or not 0<=now-old['t']<1800 or old.get('key') not in state['sent']:continue
                 if followups.get(symbol)==old['t'] or not 0<=now-row.get('checked',0)<90:continue
                 x=row.get('micro') or {}
                 f=(row.get('frames') or {}).get('5m') or {}
