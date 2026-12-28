@@ -333,8 +333,19 @@ def run(status):
                 import atlas_llm
                 info=status.get('llmAgent',{}).copy()
                 a=status.get('agentResearch',{})
+                cohort=status.get('researchCohort',{})
+                gates=status.get('agentGates',{})
+                snapshot=tg.snapshot(now) or {}
+                with lock:
+                    receipts=[x for x in state.get('receipts',[]) if x.get('key','').startswith('research/agent/')]
                 detail=['🧠 ATLAS · WEB ARAŞTIRMA AJANI',
+                    'Sürüm: '+str(snapshot.get('build','snapshot yok')),
                     'Mod: '+atlas_llm.mode(),
+                    'Son 24s erken yakalanan / 2s takip: '+str(cohort.get('detected24h',0))+'/'+str(cohort.get('tracking',0)),
+                    'Takipte +30 üstüne geçen / +100 gören: '+str(cohort.get('crossed30',0))+'/'+str(cohort.get('reached100',0)),
+                    'Proje / başarılı haber araştırması: '+str(a.get('profiles',0))+'/'+str(a.get('newsOK',0)),
+                    'Son aday engelleri: '+str(gates.get('reasons',{})),
+                    'Son teslim edilen ajan raporu: '+(notes.stamp(receipts[-1]['t'])+' '+receipts[-1]['key'] if receipts else 'yok'),
                     'Model: '+atlas_llm.MODEL,
                     'Son 24s kayıtlı API istekleri: '+str(info.get('used24h','henüz okunmadı'))+'/'+str(atlas_llm.limit()),
                     'Sonuç: '+str(info.get('lastResult','henüz doğrulanmadı')),
@@ -342,6 +353,10 @@ def run(status):
                     'Erken bant / kimlik eşleşmesi: '+str(a.get('band',0))+'/'+str(a.get('mapped',0)),
                     'Kuyruk: '+str(info.get('queued',0)),
                     'LLM yoksa kurallı araştırma ayrı etiketlenir. Gerçek emir yok.']
+                for x in cohort.get('examples',[])[:5]:
+                    detail.append(x['symbol']+' · ilk +%'+format(x['firstDay'],'.1f')+' · tepe %'+format(x['peakDay'],'.1f')+' · '+notes.stamp(x['first']))
+                for sym,reason in list(gates.get('symbols',{}).items())[:8]:
+                    detail.append(sym+' · '+reason)
                 send_pages(key,ui.esc('\n'.join(detail)))
             elif cmd=='/bildirim':
                 with lock:
@@ -785,28 +800,48 @@ def run(status):
         with lock:
             delivered=state.setdefault('agentDelivered',{})
             by_symbol={row['symbol']:row for row in radar.rank(rows,now)}
+            from collections import Counter
+            reasons=Counter()
+            per_symbol={}
+            def blocked(symbol,reason):
+                reasons[reason]+=1
+                if len(per_symbol)<30:per_symbol[symbol]=reason
             completed=0
             for z in candidates:
                 symbol=z['symbol']
                 row=by_symbol.get(symbol)
-                if not row:continue
+                if not row:
+                    blocked(symbol,'deep_data_missing_or_stale')
+                    continue
                 ctx=atlas_agent.context(symbol,now)
                 news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
-                if now-delivered.get(symbol,0)<3600:continue
+                if now-delivered.get(symbol,0)<3600:
+                    blocked(symbol,'recent_report_cooldown')
+                    continue
                 if atlas_llm.mode()=='enabled':
-                    if not 0<=now-row.get('checked',0)<90:continue
+                    if not 0<=now-row.get('checked',0)<90:
+                        blocked(symbol,'deep_data_missing_or_stale')
+                        continue
                     packet=atlas_llm.packet(symbol,now,row.get('frames',{}),row.get('micro',{}),ctx,z,official=news,social=atlas_social.context(symbol,now))
-                    if not atlas_llm.early_ready(packet,z):continue
+                    if not atlas_llm.early_ready(packet,z):
+                        blocked(symbol,'technical_or_flow_gate')
+                        continue
+                    if not packet.get('coingecko_id'):
+                        blocked(symbol,'verified_identity_missing')
+                        continue
                     result=atlas_llm.get(symbol,now)
                     if not result or result['payload']['kind']!='early' or result['payload'].get('coingecko_id')!=packet.get('coingecko_id'):
-                        atlas_llm.offer(packet,now)
+                        queued=atlas_llm.offer(packet,now)
+                        blocked(symbol,'llm_queued' if queued else 'llm_pending_or_budget_or_cooldown')
                         continue
                     # Recheck live market evidence before delivery; never label old results as current.
                     text=atlas_llm.render(result)
                     key=f"research/agent/llm/{symbol}/{int(result['created'])}"
                 else:
                     text=atlas_agent.report(row,z,now,ctx,news,atlas_social.context(symbol,now))
-                    if not text:continue
+                    if not text:
+                        blocked(symbol,atlas_agent.gate_reason(row,z,now,ctx,news) or 'report_not_ready')
+                        continue
                     text=text.replace('ARAŞTIRILMIŞ ERKEN MOMENTUM','KURAL TABANLI ERKEN ARAŞTIRMA',1)
                     key=f"research/agent/{symbol}/{row['bar']}"
                 completed+=1
@@ -814,6 +849,7 @@ def run(status):
                 if key in state['pending'] or key in state['sent']:delivered[symbol]=now
                 save()
             status['agentQualified']=dict(t=now,total=completed,band=len(candidates))
+            status['agentGates']=dict(t=now,reasons=dict(reasons),symbols=per_symbol,qualified=completed)
             state['agentDelivered']={k:v for k,v in delivered.items() if now-v<86400}
             refresh_growth(rows,now)
             catalyst_alert(rows,d,now)

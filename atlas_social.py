@@ -67,6 +67,8 @@ def worker(status):
         contract_stamp,active=radar.contract_index
         band=atlas_research_alerts.early_band(pool,stamp,now,active) if 0<=now-contract_stamp<150 else []
         early={z['symbol']:z for z in band}
+        import atlas_cohort
+        for z in atlas_cohort.active(now):early.setdefault(z['symbol'],z)
         candidates=[s for s in pool if s.endswith('_USDT') and 'future' in pool[s] and s[:-5] in names
                     and (s in early or s in focus or radar.strategy.pump_priority(pool[s])>0)]
         health={}

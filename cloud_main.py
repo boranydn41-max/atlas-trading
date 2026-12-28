@@ -24,12 +24,12 @@ def main():
             time.sleep(60)
             try:
                 d=json.loads(Path('runtime/atlas.json').read_bytes()); s=d.get('status',{}); c=s.get('coverage',{}); p=s.get('pump180',{}); r=s.get('rotation',{})
-                print('ATLAS PAPER | build='+str(d.get('build'))+' | age='+str(round(time.time()-d['utc']))+'s | wide='+str(c.get('scanned',0))+' | tech='+str(r.get('success',0))+' | deep='+str(c.get('deepTotal',0))+' | history='+str(p.get('updated',0))+'/'+str(p.get('active',0))+' | repeat='+str(p.get('repeat',0))+' | tg='+str(s.get('telegram','pending'))+' | poll='+str(s.get('poll','pending'))+' | last delivery='+str(bool(s.get('lastDelivery')))+' | llm='+str(s.get('llmAgent',{}).get('mode','pending')),flush=True)
+                print('ATLAS PAPER | build='+str(d.get('build'))+' | age='+str(round(time.time()-d['utc']))+'s | wide='+str(c.get('scanned',0))+' | tech='+str(r.get('success',0))+' | deep='+str(c.get('deepTotal',0))+' | history='+str(p.get('updated',0))+'/'+str(p.get('active',0))+' | repeat='+str(p.get('repeat',0))+' | tg='+str(s.get('telegram','pending'))+' | poll='+str(s.get('poll','pending'))+' | last delivery='+str(bool(s.get('lastDelivery')))+' | llm='+str(s.get('llmAgent',{}).get('mode','pending'))+' | cohort='+str(s.get('researchCohort',{}).get('detected24h',0))+' | qualified='+str(s.get('agentGates',{}).get('qualified',0)),flush=True)
             except (OSError,ValueError,KeyError,TypeError): print('ATLAS PAPER | snapshot pending',flush=True)
     with storage.exclusive('atlas'):
         atlas_log.install()
         Path('runtime/atlas.stop').unlink(missing_ok=True)
-        print('ATLAS intelligence-5.0-agent | PAPER | worker started; no live orders',flush=True)
+        print('ATLAS intelligence-5.1-cohort | PAPER | worker started; no live orders',flush=True)
         threading.Thread(target=report,daemon=True).start()
         try:atlas_live.main()
         except KeyboardInterrupt:pass
