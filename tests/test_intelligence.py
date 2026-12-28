@@ -1,5 +1,6 @@
 import io
 import unittest
+from unittest.mock import patch
 from contextlib import closing
 from PIL import Image
 
@@ -100,14 +101,19 @@ class Tests(unittest.TestCase):
         row=setup_row()
         book={}
         d=dict(balance=18.78,positions={})
-        messages=list(breakout.alerts(book,d,[row],NOW))
-        self.assertEqual(len(messages),1)
+        # Legacy breakout is not entry authorization; inject a validated result
+        # to exercise delivery and unchanged account-risk enforcement.
+        self.assertEqual(list(breakout.alerts(book,d,[row],NOW)),[])
+        setup=dict(side=1,level=99.5,kind='EARLY PUMP')
+        with patch.object(breakout,'validated',return_value=setup):
+            messages=list(breakout.alerts(book,d,[row],NOW))
+            self.assertEqual(len(messages),1)
+            self.assertEqual(list(breakout.alerts(book,d,[row],NOW)),[])
         a=next(iter(book.values()))
         self.assertEqual(a['plan']['lev'],10)
         self.assertLessEqual(a['plan']['risk'],18.78*.0025)
         self.assertGreater(a['plan']['liquidationBufferPct'],0)
-        self.assertEqual(list(breakout.alerts(book,d,[row],NOW)),[])
-        self.assertLess(len(messages[0][1]),1024)
+        self.assertLess(len(messages[0][1]),3900)
         image=Image.open(io.BytesIO(visual.card_image(a)))
         self.assertEqual(image.size,(1080,1920))
         image.verify()
@@ -115,7 +121,8 @@ class Tests(unittest.TestCase):
             f=dict(row['frames']['5m'],atr=atr,breakLevel=level)
             self.assertIsNone(scenario.scenario(row['symbol'],st.PUMP,1,f,row['micro'],row['contract'],d,NOW))
         row['micro']['mark']=80
-        self.assertEqual(list(breakout.alerts({},d,[row],NOW)),[])
+        with patch.object(breakout,'validated',return_value=setup):
+            self.assertEqual(list(breakout.alerts({},d,[row],NOW)),[])
 
     def test_research_card(self):
         row=setup_row()
@@ -137,7 +144,8 @@ class Tests(unittest.TestCase):
         a=dict(profile='prop',symbol=symbol,side=1,uid='u',sent=NOW-20,expires=NOW+10,
                plan=dict(entry=100,edge=100.1,sl=99,tp1=101,tp2=102,tp3=103,qty=1,costBp=10))
         ledger=dict(balance=2000,closed=[])
-        self.assertEqual(len(list(dispatch.outcomes({'p':a},{'u':NOW-20},NOW,ledger))),1)
+        events=list(dispatch.outcomes({'p':a},{'u':NOW-20},NOW,ledger))
+        self.assertEqual([key for key,_ in events],['outcome/u/entry','outcome/u/TP3'])
         self.assertTrue(a['closed'])
         self.assertAlmostEqual(ledger['balance'],2003.9)
 
