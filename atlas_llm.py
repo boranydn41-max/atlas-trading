@@ -68,6 +68,14 @@ def packet(symbol,now,frames,flow,context,market,kind='early'):
         project=info,market=clean_numbers(market,('day','price','volume','spread','move','growth')),
         frames=public_frames,flow=micro)
 
+def early_ready(payload,market):
+    f=payload.get('frames',{}).get('5m',{})
+    h=payload.get('frames',{}).get('15m',{})
+    flow=payload.get('flow',{})
+    return bool(market.get('liquid') and 10<=market.get('day',0)<=30
+        and f.get('rv',0)>=1.5 and 'rsi' in f and 'rsi' in h and 'adx' in h
+        and flow.get('cvd',0)>0 and flow.get('spotDelta',0)>=0)
+
 def safeurl(value):
     try:
         u=urlsplit(value)
@@ -111,7 +119,7 @@ def offer(payload,now):
     if not re.fullmatch('[A-Z0-9_]{2,32}',symbol):return False
     if payload['kind']=='early' and not payload.get('coingecko_id'):return False
     with lock:
-        if symbol in pending or now-recent.get(symbol,0)<300 or jobs.full():return False
+        if symbol in pending or now-recent.get(symbol,0)<1800 or jobs.full():return False
         sequence+=1
         jobs.put_nowait((0 if payload['kind']=='early' else 1,sequence,now,payload))
         pending.add(symbol)
@@ -122,7 +130,9 @@ def worker(status):
     while True:
         now=time.time()
         m=mode()
-        status['llmAgent']=dict(mode=m,t=now,queued=jobs.qsize(),dailyLimit=limit(),model=MODEL)
+        status.setdefault('llmAgent',{}).update(mode=m,t=now,queued=jobs.qsize(),dailyLimit=limit(),model=MODEL)
+        if now<backoff:status['llmAgent']['retryAt']=backoff
+        else:status['llmAgent'].pop('retryAt',None)
         if m!='enabled' or now<backoff:
             time.sleep(15)
             continue
@@ -130,6 +140,7 @@ def worker(status):
         except queue.Empty:continue
         symbol=payload['symbol']
         try:
+            now=time.time()
             if now-created>120:continue
             allowed,used=reserve(now,symbol)
             status['llmAgent'].update(used24h=used)
@@ -141,6 +152,7 @@ def worker(status):
             with lock:
                 recent[symbol]=finished
                 if output:results[symbol]=dict(t=finished,created=created,payload=payload,**output)
+            status['llmAgent'].pop('error',None)
             status['llmAgent'].update(lastAttempt=finished,lastResult='cited report' if output else 'no publishable cited result')
         except Exception as exc:
             code=getattr(exc,'code',None)
