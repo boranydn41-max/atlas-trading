@@ -795,7 +795,7 @@ def run(status):
                 if now-delivered.get(symbol,0)<3600:continue
                 if atlas_llm.mode()=='enabled':
                     if not 0<=now-row.get('checked',0)<90:continue
-                    packet=atlas_llm.packet(symbol,now,row.get('frames',{}),row.get('micro',{}),ctx,z)
+                    packet=atlas_llm.packet(symbol,now,row.get('frames',{}),row.get('micro',{}),ctx,z,official=news,social=atlas_social.context(symbol,now))
                     if not atlas_llm.early_ready(packet,z):continue
                     result=atlas_llm.get(symbol,now)
                     if not result or result['payload']['kind']!='early' or result['payload'].get('coingecko_id')!=packet.get('coingecko_id'):
