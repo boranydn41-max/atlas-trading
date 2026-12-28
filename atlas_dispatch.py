@@ -756,24 +756,31 @@ def run(status):
                 else:audit(state,key,msg,now)
         import atlas_global
         atlas_global.drain(put,now)
-        # Broad market events must not wait for deep indicators or a fresh portfolio snapshot.
+        # Early research is independent of portfolio snapshots and confirmed entry filters.
         with radar.scan_lock:
             pump_stamp,pump_pool=radar.universe
             contract_stamp,active=radar.contract_index
         with lock:
-            milestones=state.setdefault('pumpMilestones',{})
-            if (0<=now-contract_stamp<150 and pump_stamp>state.get('pumpScanStamp',0)):
-                candidates=research_alerts.pump_milestones(pump_pool,pump_stamp,now,active,milestones)
-                status['pumpMilestones']=dict(t=now,qualified=len(candidates),top=[dict(symbol=s,day=day,level=level) for level,day,s,_ in candidates[:10]])
-                # Three independent market events per fresh wide scan; never an entry signal.
-                for level,day,symbol,text in candidates[:3]:
-                    key=f'research/pump-milestone/{symbol}/{level}/{int(pump_stamp)}'
-                    put(key,text,rich=True,priority=1)
-                    if key in state['pending'] or key in state['sent']:
-                        milestones[symbol]=dict(t=now,level=level)
-                        radar.tracking[symbol]=now+3600
-                state['pumpScanStamp']=pump_stamp
-                state['pumpMilestones']={k:v for k,v in milestones.items() if now-v['t']<86400}
+            early_history=state.setdefault('earlyBandAlerts',{})
+            if (0<=now-contract_stamp<150 and 0<=now-pump_stamp<=45 and pump_stamp>state.get('earlyBandStamp',0)):
+                candidates=research_alerts.early_band(pump_pool,pump_stamp,now,active)
+                events=list(research_alerts.early_events(candidates,early_history,now))
+                status['earlyBand']=dict(t=now,total=len(candidates),accelerating=sum(z['acceleration'] for z in candidates),
+                    qualified=len(events),symbols=[dict(symbol=z['symbol'],day=z['day'],accelerating=z['acceleration']) for z in candidates[:30]])
+                if events:
+                    import atlas_catalyst,atlas_social,atlas_discovery
+                    caps=atlas_discovery.fundamentals(now)
+                    for z,level in events[:3]:
+                        symbol=z['symbol']
+                        key=f'research/early-band/{symbol}/{level}/{int(pump_stamp)}'
+                        text=research_alerts.early_text(z,pump_stamp,atlas_catalyst.context(symbol,now),
+                            atlas_social.context(symbol,now),caps.get(symbol[:-5]))
+                        put(key,text,rich=True,priority=1)
+                        if key in state['pending'] or key in state['sent']:
+                            early_history[symbol]=dict(t=now,level=level)
+                            radar.tracking[symbol]=now+3600
+                state['earlyBandStamp']=pump_stamp
+                state['earlyBandAlerts']={k:v for k,v in early_history.items() if now-v['t']<86400}
                 save()
         if not d:return
         rows=radar.latest.get('rows',[])
