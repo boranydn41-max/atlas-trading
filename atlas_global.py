@@ -87,7 +87,22 @@ def ingest(events,item,now):
     if not result:return
     label,channel,subject=result
     official=src in ('WhiteHouse','Pentagon','State','FED','BOE','BOJ','ECB','BLS','OPEC','EIA','SEC','Gate','Binance','Coinbase','Kraken','Strategy','BTC','ETH','ICP')
+    # A company blog reporting on another actor is not primary evidence.
+    scopes={
+        'risk':('WhiteHouse','Pentagon','State','FED','ECB','BOE','BOJ'),
+        'relief':('WhiteHouse','Pentagon','State'),
+        'tight':('FED','ECB','BOE','BOJ','BLS'),
+        'ease':('FED','ECB','BOE','BOJ','BLS'),
+        'oil':('OPEC','EIA','WhiteHouse','State'),
+        'adoption':('SEC','Strategy'),
+        'crypto':('SEC','Gate','Binance','Coinbase','Kraken','BTC','ETH','ICP'),
+        'uncertain':('FED','ECB','BOE','BOJ','BLS','WhiteHouse','State'),
+    }
+    official=official and src in scopes[channel]
+    if label=='Askerî çatışma' and src not in ('Pentagon','WhiteHouse','State'):official=False
+    if label=='Borsa güvenlik olayı' and subject and subject!=src.lower():official=False
     if not subject and not official:return
+    if not subject and src in ('FED','ECB','BOE','BOJ'):subject=src.lower()
     if channel=='crypto' and src in ('Gate','Binance','Kraken','Coinbase'):
         subject=next(iter(re.findall(r'\(([A-Z0-9]{2,15})\)',item['title'])),subject)
     if label=='Askerî çatışma' and subject=='cuba' and re.search(r'\b(us|usa|united states|american|u\.s\.)',item['title'],re.I):
@@ -101,7 +116,7 @@ def ingest(events,item,now):
         e=events[key]=dict(id=hashlib.sha256((key+str(pub)).encode()).hexdigest()[:18],
             published=pub,occurred=occurred,subject=subject,label=label,channel=channel,
             sources={},observations={},confirmed=False,revision=0)
-    if abs(pub-e['published'])>1800:return
+    if abs(pub-e['published'])>1800 and not (official and not e.get('official')):return
     if src in e['sources'] and item['url']==e['sources'][src]['url']:return
     e['sources'][src]=item
     # A syndicated copy with identical wording does not count twice.
@@ -159,7 +174,9 @@ def caption(e,minutes=0):
     cause,counter,_=CHANNELS[e['channel']]
     lines=['🚨 '+('Güncelleme · ' if minutes or e['revision']>1 else '')+e['label']+' · '+e['subject'].split()[0].upper(),
            '🌍 '+cause,'🕒 UTC · Olay '+clock(e['occurred'])+' / Yayın '+clock(e['published'])]
-    if e.get('upgrade'):lines.insert(1,e['upgrade'])
+    lines.insert(1, '🏛 Resmî açıklama' if e.get('official') else '🌐 Birden fazla yayın · resmî teyit yok')
+    if e.get('upgrade'):lines.insert(1,'🔔 '+e['upgrade'])
+    if not e.get('occurred'):lines.append('⏱ Ölçüm başlangıcı yayın zamanı')
     for sign,icon in [('+','🟢'),('-','🔴')]:
         names=[k for k,v in e['impact'].items() if v['direction']==sign]
         if names:lines.append(icon+' Olası '+('artış ' if sign=='+' else 'düşüş ')+', '.join(names))
@@ -306,7 +323,8 @@ def worker(status):
             events={k:e for k,e in events.items() if 0<=now-e['published']<86400}
             dirty=False
             for item in articles:
-                e=ingest(events,item,now)
+                try:e=ingest(events,item,now)
+                except (ValueError,TypeError,KeyError):continue
                 if not e:continue
                 start=e['occurred'] or e['published']
                 if 'base' not in e:
@@ -315,7 +333,15 @@ def worker(status):
                 if tg.enabled():enqueue(e,0,d,now)
                 dirty=True
             live=[e for e in events.values() if e['confirmed'] and 0<=now-e['published']<=3700]
-            active={s+'_USDT':max(e['published'] for e in live) for s in ('BTC','ETH','XAU','XAG','SOL') if live}
+            focus={}
+            for e in live:
+                names=['BTC','ETH','SOL']
+                if e['channel'] not in ('adoption','crypto'):names.extend(('XAU','XAG'))
+                if e['channel']=='crypto':names.append(e['subject'].upper())
+                for asset in names:
+                    symbol=asset+'_USDT'
+                    focus[symbol]=max(focus.get(symbol,0),e['published'])
+            active=focus
             for e in live:
                 before=len(e['observations'])
                 n=track(e,now,quotes)

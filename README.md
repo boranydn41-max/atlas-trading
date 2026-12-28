@@ -1,4 +1,4 @@
-# Atlas Intelligence 4.0 · PAPER
+# Atlas Intelligence 4.2 · PAPER
 
 Northflank için tek kopyalı Python 3.12 arka plan servisi. Gerçek emir göndermez. Gate özel anahtarı gerekmez. Araştırma puanı kâr olasılığı değildir.
 
@@ -7,14 +7,14 @@ Northflank için tek kopyalı Python 3.12 arka plan servisi. Gerçek emir gönde
 1. Önce çalışan sürümün veri birimini yedekleyin. Aynı Telegram botunu kullanan eski servisi durdurun. Aynı veri dizininde yalnızca bir çalışan kullanın.
 2. Depo kökünde Dockerfile ile derleyin. Başlangıç komutu imajda tanımlıdır. Hedef 0,2 vCPU ve 512 MB RAM. Kalıcı diski /data dizinine bağlayın. Disk yoksa yeniden dağıtımda bakiye, geçmiş ve önbellek kaybolabilir.
 3. Northflank çalışma zamanı sırlarına ATLAS_TG_TOKEN ve ATLAS_TG_CHAT ekleyin. Özel sohbet açıp sayısal kullanıcı kimliğinizi kullanın. ATLAS_RESEARCH_ONLY=1 yalnız veri toplama modudur. Telegram ve bildirime bağlı PROP takibi kapalı kalır.
-4. İlk açılışta intelligence-4.0 | PAPER kaydını, ardından dakika sayaçlarını ve /data/runtime/atlas.json zamanını izleyin. /durum, /grafik BTC 5m, /makro, /tekrar, /tekrar BTC ve /prop ile kontrol edin. Bekleyen veya eski veri bir teyit sayılmaz.
+4. İlk açılışta intelligence-4.2 | PAPER kaydını, ardından dakika sayaçlarını ve /data/runtime/atlas.json zamanını izleyin. /durum, /grafik BTC 5m, /makro, /tekrar, /tekrar BTC ve /prop ile kontrol edin. Bekleyen veya eski veri bir teyit sayılmaz.
 5. CPU, RAM, disk, Telegram gecikmesi, Gate kota hataları ve güncel kontrat kapsamını izleyin. İlk 180 günlük geçmiş taraması kademelidir. Kapsama, çevrim süresi ve canlı yük garantisi yoktur. Sorun olursa yeni kopyayı durdurup önceki imaj ve yedeğe dönün.
 
 ## Kaynaklar ve bildirimler
 
 Gate genel REST ve WebSocket, CoinGecko Global, DexScreener, Gate duyuruları, BTC/ETH/ICP sürüm kayıtları, FED, ECB, FRED ve BLS ağ erişimi gerektirir. COINGECKO_DEMO_KEY, ATLAS_X_BEARER ve ATLAS_REDDIT_BEARER isteğe bağlıdır. Sosyal örnekler haber teyidi sayılmaz. Kilit açılımı ve ortaklık taraması erişilebilen duyurularla sınırlıdır. Kapsamlı token takvimi yoktur.
 
-Rutin araştırma en fazla 30 dakikada bir gönderilir. EARLY PUMP, PUMP LONG ve MOMENTUM LONG için en az 85 puanlı, gerekli kontrolleri tam ve engelsiz yeni veya güçlenmiş adaylar iki dakikalık ayrı sınır kullanır. PAPER kırılımı ayrıca 5m kapanışı ve sonraki 1m teyidi ister. /yardim komutları listeler.
+Rutin araştırma en fazla 30 dakikada bir gönderilir. EARLY PUMP, PUMP LONG ve MOMENTUM LONG için en az 85 puanlı, gerekli kontrolleri tam ve engelsiz yeni veya güçlenmiş adaylar iki dakikalık ayrı sınır kullanır. Eski PAPER kırılım modeli ayrıca 5m kapanışı ve sonraki 1m teyidi ister. /yardim komutları listeler.
 
 Tekrar radarı 24, 72 veya 168 saatlik pencerelerde iki kapanışla desteklenen en az 2× hareketleri arar. Yeni olay için önceki teyitten 24 saat ve zirveden %30 düzeltme gerekir. Birikim ölçümü en fazla 72 saat boyunca %5 bantta kalan kapanış sayısıdır. Son 6 saatin saatlik ortalama hacmi önceki 18 saatle karşılaştırılır. OI ve funding yalnız yerelde gözlenen saatlik örneklerdir. Tarihsel haber eşleşmesi nedensellik göstermez.
 
@@ -36,7 +36,34 @@ JSON alanları token, source, n, t, value ve isteğe bağlı rsi. USDT.D için s
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s tests -v
-docker build -t atlas-intelligence:4.0 .
+docker build -t atlas-intelligence:4.2 .
 ```
 
 Kartlar için DejaVu Sans gereklidir. Kurumsal CA kullanılan derleme ortamlarında Docker BuildKit ile --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt kullanılabilir. TLS denetimi açık kalır.
+
+## 4.1 · Olay takibi
+
+`/haber` son kaynak durumlarını gösterir. `python atlas_feeds.py` herkese açık adresleri sınar. HTTP erişimi tek başına kullanılabilir haber akışı sayılmaz. BBC, AA, devlet, merkez bankası, enerji, şirket ve borsa akışları için yalnızca zaman damgalı, kaynak alan adına ait HTTPS bağlantılı RSS/Atom öğeleri kullanılır. Yönlendirmeler izlenmez. Reuters ve AP için varsayılan deneme yalnız ana sayfa erişimini ölçer. İzinli, yayıncıya ait gerçek bir akış varsa ATLAS_REUTERS_RSS veya ATLAS_AP_RSS ile tanımlanabilir. X ve Reddit mevcut erişim anahtarlarıyla ilgi örnekleridir. Haber teyidi sağlamazlar.
+
+Ayrı çalışan iki ağ işiyle 90–120 saniye aralıklarını hedefler. Hata ve kota durumunda bekleme süresini artırır. İki farklı yayın ve farklı başlık veya konuyla ilgili birincil kaynak aranır. Bu yöntem bağımsız gazetecilik doğrulaması yapamaz. Alıntılanmış içerikleri, farklı dillerdeki eş anlamlı başlıkları ve sonradan düzeltilen haberleri kaçırabilir. Sınıflandırma İngilizce başlıklara odaklanır. Aktarım kanalları koşullu senaryolardır. İşlem yetkisi vermezler.
+
+`runtime/global_news.json` son 24 saati tutar. Yayın 15 dakikadan eskiyse uyarı üretmez. Açık eventTime yoksa olay zamanı bilinmiyor diye işaretlenir. 1/5/15/30/60 dakika karşılaştırmaları için olaydan veya yayından önceki son dakika içinde kayıtlı fiyat gerekir. İzleme sırasında olmayan bir fiyat sonradan doldurulmaz. Kaynak değişirse kıyas yapılmaz. ATR oynaklık vekilidir. Gate metal kontratları ve tek altcoin örneği spot veya geniş endeks değildir. TradingView TVC:UKOIL, TVC:USOIL, TVC:US10Y, TVC:DXY, SP:SPX, NASDAQ:IXIC, CBOE:VIX ile desteklenen FX verisini 1 dakikalık kapanışlarda iletebilir. Yalnızca fiyat içeren serilerde türev teyidi yoktur. Fiyat değişimi en az %0,8 olup yapı kırılımı ile aynı yönü gösterirse ve son bildirime göre değişim yeterliyse takip bildirimi üretilir.
+
+## 4.2 · Teknik değerlendirme
+
+Geniş tarama ve öncelikli aday kuyruğundan sonra 1m, 5m, 15m, 30m, 1h, 4h ve 1D kapanışları önbelleğe alınır. Günlük, 4 saatlik ve saatlik eğilim birlikte değerlendirilir. Her yeni model 5m BOS gerektirmez. Formasyonlar son kapanış öncesi üç adet altı mumluk zarf ve yerel dönüşlerden türetilen sezgisel etiketlerdir. Hacim profili yaklaşık olup son 50 mumun hacmini tipik fiyatına göre 24 bölmeye atar. Anchored VWAP başlangıcı son 50 mumun en yüksek hacimli mumudur. İndikatör çizgileri yalnızca gerçek seri varsa eklenir.
+
+`/strateji` 15 modelin işlem maliyeti sonrası değerlendirme durumunu gösterir. Canlı çalışırken yeni sinyallerin o anki parametreleri `/data/runtime/validation.sqlite` içinde saklanır. Başka bir geçmiş veritabanı kendiliğinden içe aktarılmaz. Tekrar değerlendirmek için aşağıdaki komutu çalıştırın.
+
+```sh
+python atlas_validation.py /data/runtime/validation.sqlite
+```
+
+- Her model ve sembolde örtüşen gözlem pencereleri çıkarılır. Karar mumuna giriş yapılmaz. Bir sonraki dakika açılışı giriş aralığında olmalıdır.
+- Kapanmış 1m mumlarında SL ve TP3 aynı anda görülürse önce stop varsayılır. Süre bitiminde kapanış alınır. Spread, tahmini kayma, komisyon ve mutlak funding maliyetleri düşülür.
+- En az 60 tamamlanmış örnek, kayıtların en az %80 kapsanması, pozitif toplam ortalama ve üç ileri dönem sınamasının her birinde hem önceki hem yeni bölümde pozitif net ortalama gerekir. Örtüşen eğitim sonuçları sınama döneminden çıkarılır. Bu eşikler model tercihleridir ve kâr güvencesi sağlamaz.
+- Geçmiş akış bulunmuyorsa ilk kurulumda tüm yeni modeller araştırma modundadır. Eski Atlas 4.0 PAPER günlüğü ve klasik kırılım kontrolleri ayrı çalışmaya devam eder. Yeni modeller kâr kanıtı olarak mevcut journal sonuçlarını kullanmaz.
+
+### Dağıtım kontrolü
+
+Bu sürümün geliştirme ortamında BTC, ETH ve ICP GitHub Atom akışları okunabildi. Diğer 24 adres ağ geçidinde HTTP 403 döndürdü. Bu sonuç yayıncıların Northflank üzerinde erişilemez olduğunu göstermez. Canlı dağıtımdan sonra /haber ile her kaynağı kontrol edin. Yeni sürümün GitHub deployment kaydı, Northflank sayaçları, gerçek Telegram fotoğraf teslimatı ve yüklü çalışma ölçümleri ayrı doğrulanmalıdır.

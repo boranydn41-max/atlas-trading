@@ -79,3 +79,25 @@ class News(unittest.TestCase):
         row=feeds.parse('FED',raw)[0]
         self.assertEqual(row['published']-row['occurred'],120)
         with self.assertRaises(ValueError):feeds.parse('BBC',raw)
+
+    def test_confirmation_upgrade_and_mirror(self):
+        events={}
+        first=story('US airstrikes on Cuba')
+        self.assertIsNone(news.ingest(events,first,NOW))
+        self.assertIsNone(news.ingest(events,story(first['title'],'AA'),NOW))
+        second=story('United States launches military attack on Cuba','AA',url='https://www.aa.com.tr/en/second')
+        self.assertEqual(news.ingest(events,second,NOW)['revision'],1)
+        official=story('US military operation in Cuba','Pentagon')
+        self.assertEqual(news.ingest(events,official,NOW)['revision'],2)
+        self.assertIsNone(news.ingest(events,official,NOW))
+
+    def test_blog_is_not_primary(self):
+        self.assertIsNone(news.ingest({},story('US airstrikes on Cuba','Kraken'),NOW))
+
+    def test_retry_after(self):
+        from urllib.error import HTTPError
+        job=Mock()
+        job.result.side_effect=HTTPError('https://example.org',429,'rate',{'Retry-After':'4500'},None)
+        rows,due=news.schedule('fixture',NOW,{},job)
+        self.assertEqual(rows,[])
+        self.assertGreaterEqual(due,NOW+4500)

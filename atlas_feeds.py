@@ -2,6 +2,7 @@
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 import json
+import os
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
 from xml.etree import ElementTree as ET
@@ -30,6 +31,14 @@ FEEDS = {
     'Coinbase': 'https://www.coinbase.com/blog/landing/rss',
     'Strategy': 'https://www.strategy.com/press/rss',
 }
+# No generic RSS endpoint is assumed for wire services. Only an explicitly
+# configured publisher-hosted feed can be polled. Never store feed credentials.
+for publisher, suffix in [('Reuters','reuters.com'),('AP','apnews.com')]:
+    url=os.getenv('ATLAS_'+publisher.upper()+'_RSS','')
+    host=urlsplit(url).hostname or ''
+    if url.startswith('https://') and (host==suffix or host.endswith('.'+suffix)) and not urlsplit(url).username:
+        FEEDS[publisher]=url
+
 # Availability checks only. These landing pages are not parsed as news.
 CHECKS = {
     'Reuters': 'https://www.reuters.com/world/',
@@ -54,8 +63,13 @@ def stamp(raw):
 
 
 def trusted(source, url):
-    host = urlsplit(url).hostname or ''
+    try:
+        parsed=urlsplit(url)
+        if parsed.username or parsed.port not in (443,None):return False
+        host=parsed.hostname or ''
+    except ValueError:return False
     allowed = {
+        'Reuters': ('reuters.com',), 'AP': ('apnews.com',),
         'BBC': ('bbc.com', 'bbc.co.uk'), 'Gate': ('www.gate.com',),
         'BTC': ('github.com',), 'ETH': ('github.com',), 'ICP': ('github.com',),
     }.get(source, ((urlsplit(FEEDS.get(source, '')).hostname or '').removeprefix('www.'),))

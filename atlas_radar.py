@@ -457,6 +457,7 @@ def run(status,err):
             cold=sorted((s for s in pool if 'future' in pool[s]),key=lambda s:seen.get(s,0))
             import atlas_global
             news=[s for s,t in atlas_global.active.items() if s in pool and 0<=start-t<=3600 and start-seen.get(s,0)>35]
+            news.sort(key=lambda s:seen.get(s,0))
             targets=list(dict.fromkeys(news[:3]+pump[:2]+cold[:2]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
             hot=set(hot+pump[:3])
             targets=[s for s in targets if s in hot or start-seen.get(s,0)>=

@@ -176,7 +176,7 @@ def evaluate(row,now,news_time=None):
     if any(x.get(k) is None for k in ('spotDelta','oi','rate','basis','cvd','imbalance')):return []
     cards=st.evaluate(row,now)
     if not cards:return []
-    one,f,m,half,h,big,day=[fs[k] for k in PERIODS.values()]
+    one,f,m,half=[fs[k] for k in ('1m','5m','15m','30m')]
     a=f['advanced']
     b=m['advanced']
     trend=st.direction(fs)
@@ -193,10 +193,8 @@ def evaluate(row,now,news_time=None):
         if (one['c']-one['advanced']['priorClose'])*side<=0:continue
         if buy and (x.get('futureDay',x['day'])>=70 or f['rsi']>=85):continue
         boundary=m['resistance' if buy else 'support']
-        pivot=f['support' if buy else 'resistance']
         extreme=f['low' if buy else 'high']
         index=int(buy)
-        outer=f['bb'][index]
         impulse=a['histDelta']*side>0 and (f['rsi']-a['priorRSI'])*side>0
         aligned=(trend==side and half['trend']==side and m['trend']==side)
         trend_ma=side*(a['ema9']-a['ema21'])>0 and side*(a['ema21']-f['ema'][1])>0
@@ -207,6 +205,7 @@ def evaluate(row,now,news_time=None):
         div=any(d==side and (kind=='normal' or aligned) for name,d,kind in a['divergence'])
         def add(name,test,invalid):
             if not test or not invalid or (level-invalid)*side<=0:return
+            if (x['bid' if buy else 'ask']-invalid)*side<=0:return
             floor,minutes=MODELS[name]
             frame=dict(f,breakLevel=invalid,atr=f['atr']*floor/1.5)
             plan=scenario(row['symbol'],name,side,frame,x,row['contract'],dict(balance=2000),now)

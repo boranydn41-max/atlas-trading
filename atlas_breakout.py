@@ -109,7 +109,7 @@ def alerts(history,d,rows,now):
         import atlas_technical,atlas_validation
         candidate=validated(row,d,now)
         result=assess(row,d,now)
-        if result and result[2] in atlas_technical.MODELS and not atlas_validation.reports.get(result[2],{}).get('eligible'):
+        if result and result[2] in atlas_technical.MODELS:
             result=None
         if candidate:result=candidate['side'],candidate['level'],candidate['kind']
         if result:
@@ -140,7 +140,7 @@ def alerts(history,d,rows,now):
         if old.get('bar',0)>=f['t']:continue
         changed=bool(old.get('level') and not old.get('invalid') and
             abs(level-old['level'])>=max(1.5*f['atr'],.005*level))
-        urgent=kind==st.PUMP and score>=85 and (changed or old.get('kind')!=kind)
+        urgent=kind==st.PUMP and isinstance(score,(float,int)) and score>=85 and (changed or old.get('kind')!=kind)
         if now-old.get('sent',-COOLDOWN)<(300 if urgent else 600 if changed else COOLDOWN):continue
         uid='confirmed-break/'+key+'/'+str(f['t'])
         import atlas_visual

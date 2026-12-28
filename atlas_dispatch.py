@@ -42,6 +42,14 @@ def answer(cmd,arg,d,now):
     if cmd=='/haber':
         import atlas_global
         sources=atlas_global.health.copy()
+        import atlas_feeds,atlas_discovery
+        for name in ('Reuters','AP'):
+            if name not in atlas_feeds.FEEDS:sources[name]=dict(error='RSS tanımlı değil')
+        for name in ('BTC','ETH','ICP','GateNews'):
+            info=atlas_discovery.health.get(name,{})
+            sources[name]=dict(ok=info.get('t',0)) if info.get('ok') else dict(error=info.get('error','veri yok'))
+        for name in ('X','Reddit'):
+            sources[name]=dict(error=(d or {}).get('status',{}).get('social',{}).get('sources',{}).get(name,'veri yok'))
         return ui.esc('\n'.join(k+' · '+('erişildi' if 0<=now-z.get('ok',0)<300 else str(z.get('error','eski'))) for k,z in sources.items()) or 'Kaynaklar kontrol ediliyor')
     if cmd=='/tekrar':
         import atlas_history
