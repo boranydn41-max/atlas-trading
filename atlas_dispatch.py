@@ -435,7 +435,7 @@ def run(status):
                     save()
                 return
             file=None
-        if file and not signal and len(item['text'].encode('utf-16-le'))//2>1000:
+        if file and not signal and not key.startswith('research/') and len(item['text'].encode('utf-16-le'))//2>1000:
             file=None
         try:
             if item.get('signal'):
@@ -756,6 +756,25 @@ def run(status):
                 else:audit(state,key,msg,now)
         import atlas_global
         atlas_global.drain(put,now)
+        # Broad market events must not wait for deep indicators or a fresh portfolio snapshot.
+        with radar.scan_lock:
+            pump_stamp,pump_pool=radar.universe
+            contract_stamp,active=radar.contract_index
+        with lock:
+            milestones=state.setdefault('pumpMilestones',{})
+            if (0<=now-contract_stamp<150 and pump_stamp>state.get('pumpScanStamp',0)):
+                candidates=research_alerts.pump_milestones(pump_pool,pump_stamp,now,active,milestones)
+                status['pumpMilestones']=dict(t=now,qualified=len(candidates),top=[dict(symbol=s,day=day,level=level) for level,day,s,_ in candidates[:10]])
+                # Three independent market events per fresh wide scan; never an entry signal.
+                for level,day,symbol,text in candidates[:3]:
+                    key=f'research/pump-milestone/{symbol}/{level}/{int(pump_stamp)}'
+                    put(key,text,rich=True,priority=1)
+                    if key in state['pending'] or key in state['sent']:
+                        milestones[symbol]=dict(t=now,level=level)
+                        radar.tracking[symbol]=now+3600
+                state['pumpScanStamp']=pump_stamp
+                state['pumpMilestones']={k:v for k,v in milestones.items() if now-v['t']<86400}
+                save()
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
