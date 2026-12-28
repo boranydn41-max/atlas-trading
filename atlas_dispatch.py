@@ -642,6 +642,7 @@ def run(status):
         if now-seen.get('last',0)<120:return
         for row in radar.rank(rows,now):
             sym=row['symbol']
+            if sym in ('BTC_USDT','ETH_USDT','XRP_USDT','XAU_USDT','XAG_USDT'):continue
             if not row.get('setups') or now-seen.get(sym,0)<1800:continue
             # Reuse validated research observations while the closed candle is still current.
             # Never use this path for an actionable trade.
@@ -672,6 +673,7 @@ def run(status):
         for row in radar.rank(rows,now):
             try:
                 sym=row['symbol']
+                if sym in ('BTC_USDT','ETH_USDT','XRP_USDT','XAU_USDT','XAG_USDT'):continue
                 events=observed_technical(row,now)
                 if sym.rsplit('_',1)[0] not in notes.layers.props:
                     events=[e for e in events if e['side']>0 and growth_allowed(sym,now)]
@@ -852,11 +854,15 @@ def run(status):
             for uid,text in invalidations(history,state['sent'],rows,d,now):
                 put(uid,text,priority=0)
                 changed=True
+            import atlas_major
+            for uid,text in atlas_major.observations(d,now):
+                put(uid,text,rich=True,priority=1)
             for uid,text in breaks.alerts(history,d,rows,now):
                 signal=next(v for v in history.values() if v.get('uid')==uid)
                 sym=signal['symbol']
-                candles=next((r.get('chart') for r in rows if r['symbol']==sym and r.get('bar')==signal['bar']),None)
-                if not candles:candles=d.get('GateREST',{}).get(sym+'5',{}).get('candles')
+                period=signal.get('periodMinutes',5)
+                candles=next((r.get('chart') for r in rows if period==5 and r['symbol']==sym and r.get('bar')==signal['bar']),None)
+                if not candles:candles=d.get('GateREST',{}).get(sym+str(period),{}).get('candles')
                 put(uid,text,rich=True,priority=0,signal=signal,candles=candles)
                 changed=True
             technical_alert(rows,d,now)
@@ -921,12 +927,13 @@ def invalidations(history,sent,rows,d,now):
         if old.get('uid') not in sent or old.get('invalid') or old.get('closed') or now-old['sent']>3600:continue
         if now>old.get('expires',now) and not old.get('entered'):continue
         s=old['symbol']
-        f=frames.get(s) or d.get('GateREST',{}).get(s+'5')
-        if not f or not 0<=now-f['t']<300 or f['t']<=old['bar']:continue
+        period=old.get('periodMinutes',5)
+        f=(frames.get(s) if period==5 else None) or d.get('GateREST',{}).get(s+str(period))
+        if not f or not 0<=now-f['t']<period*60 or f['t']<=old['bar']:continue
         if old.get('entered') and old.get('profile')=='prop':continue
         if old['side']*(f['c']-old['level'])<=0:
             old['invalid']=True
-            yield 'invalidated/'+old['uid'],f"{s} · Önceki kırılım geçersiz. 5m kapanış {f['c']:.8g}, seviye {old['level']:.8g}."
+            yield 'invalidated/'+old['uid'],f"{s} · Önceki kırılım geçersiz. {period}m kapanış {f['c']:.8g}, seviye {old['level']:.8g}."
 
 def settle_prop(prop,a,price,now):
     if a.get('profile')!='prop' or a.get('settled') or prop is None:return
@@ -950,7 +957,10 @@ def outcomes(history,sent,now,prop=None,quotes=None):
                     a['closed']=True
                     yield 'outcome/'+uid+'/time',f"PROP PAPER · {a['symbol']} · 1 saatlik senaryo sonu {price:.8g}"
             continue
-        if not a.get('entered') and now>a['expires']+10:continue
+        if not a.get('entered') and now>a['expires']+10:
+            a['closed']=True
+            yield 'outcome/'+uid+'/expired',f"PAPER · {a['symbol']} · Giriş süresi doldu; sanal pozisyon açılmadı."
+            continue
         with atlas_flow.lock:
             tape=list(atlas_flow.tapes.get(('future',a['symbol']),()))
         p=a['plan']
@@ -962,6 +972,7 @@ def outcomes(history,sent,now,prop=None,quotes=None):
                     a['entered']=ts
                     a['fill']=price
                     if prop is not None and a.get('profile')=='prop':prop['lastEntry']=ts
+                    yield 'outcome/'+uid+'/entry',f"📍 PAPER · {a['symbol']} · {'LONG' if a['side']>0 else 'SHORT'} sanal giriş {price:.8g} · SL {p['sl']:.8g} · TP1 {p['tp1']:.8g} · TP2 {p['tp2']:.8g} · TP3 {p['tp3']:.8g}. Gerçek emir yok."
                 continue
             side=a['side']
             if side*(price-p['sl'])<=0:
