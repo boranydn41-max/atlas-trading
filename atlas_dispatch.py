@@ -293,6 +293,7 @@ def run(status):
     jobs=queue.Queue(32)
     photos=queue.Queue(12)
     chats=queue.Queue(8)
+    auto_chats=queue.Queue(2)
     def save():storage.atomic(path,state)
     def put(key,text,photo=None,rich=False,priority=2,proof=None,signal=None,candles=None):
         with lock:
@@ -424,7 +425,14 @@ def run(status):
                 save()
         time.sleep(.5)
     def converse():
-        key,cmd,arg=chats.get()
+        try:key,cmd,arg=chats.get(timeout=.5)
+        except queue.Empty:
+            try:job=auto_chats.get_nowait()
+            except queue.Empty:return
+            import atlas_gemini
+            try:atlas_gemini.auto_process(job,status.setdefault('geminiChat',{}))
+            finally:auto_chats.task_done()
+            return
         try:
             with lock:
                 if key not in state.get('requests',{}):return
@@ -852,7 +860,7 @@ def run(status):
                 else:audit(state,key,msg,now)
         import atlas_global
         atlas_global.drain(put,now)
-        import atlas_agent,atlas_catalyst,atlas_discovery,atlas_social,atlas_llm
+        import atlas_agent,atlas_catalyst,atlas_discovery,atlas_social,atlas_llm,atlas_gemini
         candidates=atlas_agent.candidates(now)
         for z in candidates:
             radar.tracking[z['symbol']]=max(radar.tracking.get(z['symbol'],0),now+120)
@@ -908,6 +916,16 @@ def run(status):
                         blocked(symbol,atlas_agent.gate_reason(row,z,now,ctx,news) or 'report_not_ready')
                         continue
                     text=text.replace('ARAŞTIRILMIŞ ERKEN MOMENTUM','KURAL TABANLI ERKEN ARAŞTIRMA',1)
+                    if atlas_gemini.auto_enabled():
+                        model_text=atlas_gemini.auto_get(symbol,row['bar'],now)
+                        if model_text:
+                            text=text.replace('KURAL TABANLI ERKEN ARAŞTIRMA','ATLAS + GEMINI ERKEN ARAŞTIRMA',1)
+                            text+='\n\n<b>Gemini yorumu (toplanan veriler, canlı web araması değil)</b>\n'+ui.esc(model_text)
+                        else:
+                            public=atlas_llm.packet(symbol,now,row.get('frames',{}),row.get('micro',{}),ctx,z,official=news,social=atlas_social.context(symbol,now))
+                            if atlas_gemini.auto_offer(auto_chats,symbol,row['bar'],public,now) or atlas_gemini.auto_waiting(symbol,now):
+                                blocked(symbol,'gemini_review_pending')
+                                continue
                     key=f"research/agent/{symbol}/{row['bar']}"
                 completed+=1
                 put(key,text,rich=True,priority=1)
