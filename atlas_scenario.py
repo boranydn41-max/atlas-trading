@@ -21,7 +21,9 @@ def scenario(sym,kind,side,f,x,m,d,now):
         price=float(x['ask' if side>0 else 'bid'])
         lev=leverage(sym.split('_')[0],kind)
         if not 1<=lev<=float(m['leverage_max']) or lev<float(m['leverage_min']):return
-        if not 0<=now-x['book_ticker']<15 or not 0<=now-f['t']<300:return
+        period=f.get('periodMinutes',5)
+        if period not in (5,15):return
+        if not 0<=now-x['book_ticker']<15 or not 0<=now-f['t']<60*period:return
         if float(m['funding_next_apply'])<=now:return
         unit,tick,step,mm,fee=map(float,(m['quanto_multiplier'],m['order_price_round'],
             m['order_size_min'],m['maintenance_rate'],m['taker_fee_rate']))
