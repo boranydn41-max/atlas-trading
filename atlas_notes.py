@@ -70,7 +70,7 @@ def prop(a,d,now,short=False):
     direction=bias(fs)
     q=d.get('GateWS',{}).get(s,{})
     pressure=q.get('pressure') if q.get('fresh') and now-q.get('trades',0)<=60 else None
-    aligned=bool(direction and len(fs)==6 and fs['15m']['trend']==fs['1m']['trend']==direction)
+    aligned=bool(direction and len(fs)==len(layers.periods) and fs['15m']['trend']==fs['1m']['trend']==direction)
     event=risk(d,now)
     valid=aligned and pressure is not None and direction*pressure>0 and f['rv']>=1.15 and f['retest']==direction and event.startswith('Takvim')
     verdict='İZLE' if valid else 'BEKLE'
@@ -81,7 +81,7 @@ def prop(a,d,now,short=False):
     zone='prim' if f['c']>(y.get('high',0)+y.get('low',0))/2 else 'iskonto'
     sessions=' · '.join(f'{k} {num(v[0])}–{num(v[1])}' for k,v in h.get('sessions',{}).items())
     daily=f"Dün {num(y['low'])}–{num(y['high'])}, {zone}" if 'low' in y else 'Dünkü aralık eksik'
-    if len(fs)<6:event+=' Eksik: '+', '.join(k for k in layers.periods.values() if k not in fs)+'.'
+    if len(fs)<len(layers.periods):event+=' Eksik: '+', '.join(k for k in layers.periods.values() if k not in fs)+'.'
     if len({fs[k]['trend'] for k in ('1d','4h','1h') if k in fs})>1:event+=' Üst zamanlar çelişkili.'
     if a in ('XAU','XAG'):
         usd=d.get('TradingView',{}).get('DXY')

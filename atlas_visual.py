@@ -28,7 +28,7 @@ def caption(a,news=None):
     icon='🟢' if a['side']>0 else '🔴'
     name=escape(a['symbol'].replace('_','/'))
     lines=[f"🚀 <b>ATLAS INTELLIGENCE · PAPER</b>",
-           f"{icon} <b>{escape(a['kind'])} · {name}</b>",
+           f"{icon} <b>{escape(a['kind'])} · {name} · {'LONG' if a['side']>0 else 'SHORT'}</b>",
            f"Araştırma {a.get('score','—')}/100 · {p['lev']}x · Net 1:{p['rr']:.2f}",
            f"Giriş {min(p['entry'],p['edge']):.8g} – {max(p['entry'],p['edge']):.8g}",
            f"🔴 SL {p['sl']:.8g}   🟢 TP1 {p['tp1']:.8g} · TP2 {p['tp2']:.8g} · TP3 {p['tp3']:.8g}",
@@ -110,7 +110,20 @@ def picture(a,rows):
         level=a['level'],**a['plan'])))
 
 def deliver(api,token,chat,text,signal,rows):
-    try:photo=card_image(signal)
+    try:
+        photo=card_image(signal)
+        if rows:
+            from PIL import Image
+            from io import BytesIO
+            try:
+                chart=Image.open(BytesIO(picture(signal,rows)))
+                combined=Image.new('RGB',(1100,2650),'#091321')
+                combined.paste(Image.open(BytesIO(photo)),(10,0))
+                combined.paste(chart,(0,1920))
+                buf=BytesIO()
+                combined.save(buf,'PNG',compress_level=2)
+                photo=buf.getvalue()
+            except (ValueError,KeyError,TypeError,OSError):pass
     except Exception:
         try:photo=picture(signal,rows)
         except Exception:photo=None

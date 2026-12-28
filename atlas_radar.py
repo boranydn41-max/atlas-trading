@@ -65,7 +65,11 @@ def bars(rows,side,n,now,chart=None):
     if fs[-1]['t']!=end:raise ValueError('stale')
     if fs[-1]['warm']<60 or fs[-10]['t']!=end-9*step:raise ValueError('gap')
     if chart is not None:
-        chart.extend(out[-min(60,fs[-1]['warm']):])
+        chart.extend(out[-min(130 if n==1 else 60,fs[-1]['warm']):])
+    import atlas_technical
+    atlas_technical.enrich(out,fs)
+    if n==5:
+        fs[-1]['overlay']=[[f['t'],f['ema'][0],*f['bb'],f['rsi']] for f in fs[-60:]]
     return fs
 
 def returns(fs):
@@ -171,15 +175,17 @@ def detail(s,row):
     side=F if 'future' in row else S
     params={'contract':s} if side==F else {'currency_pair':s}
     chart=[]
+    minutes=[]
     snapshot=time.time()
     def series(n,base=side,args=params):
         end=int(snapshot-3)//(60*n)*(60*n)
         data,buf=closed_bars(base,s,n,end)
         if n==5 and base==side:chart.extend(buf)
+        if n==1 and base==side:minutes[:]=buf
         return data
     fs=series(5)
     multi={'5m':fs[-1]}
-    for n in (15,60,240,1440):
+    for n in (15,30,60,240,1440):
         try:multi[INTERVAL[n]]=series(n)[-1]
         except (ValueError,KeyError,IndexError,OSError):multi[INTERVAL[n]]=None
     try:multi['1m']=series(1)[-1]
@@ -293,6 +299,15 @@ def detail(s,row):
         if not atlas_notes.qualify(result):
             result['state']=WAIT
             result['risks'].append('tükenme teyidi yetersiz')
+    if m:
+        import atlas_technical,atlas_validation,atlas_global,queue
+        try:
+            stamp=time.time()
+            result['setups']=atlas_technical.evaluate(result,stamp,atlas_global.active.get(s))
+            atlas_validation.jobs.put_nowait((s,stamp,minutes,result['setups']))
+        except queue.Full:result['validation']='queue full'
+        except (KeyError,IndexError,TypeError,ValueError,ArithmeticError) as exc:
+            result['technicalError']=type(exc).__name__
     return result,returns(fs)
 
 core_returns={}

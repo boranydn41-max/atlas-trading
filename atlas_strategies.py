@@ -109,7 +109,7 @@ def evaluate(r,now):
     if not flow:risks.append('akış eski')
     if has_fut and (x.get('spotDelta') is None or not 0<=now-x.get('spotTime',0)<=90):
         risks.append('spot akış eksik veya eski')
-    if len(fs)<6:risks.append('eksik dilim '+','.join(k for k in layers.periods.values() if k not in fs))
+    if len(fs)<len(layers.periods):risks.append('eksik dilim '+','.join(k for k in layers.periods.values() if k not in fs))
     if x.get('spread',999)>12 or x.get('depth',0)<3000 or x.get('volume',0)<1e6:risks.append('likidite veya spread')
     if x.get('repeatRatio',0)>.75 or f['rv']>15 or f['atr']/f['c']>.045:risks.append('olağandışı işlem')
     if has_fut and (oi is None or rate is None or x.get('basis') is None):risks.append('türev veya baz eksik')
@@ -198,7 +198,7 @@ def prop(a,d,now):
         'makro mevcut':all(isinstance(p.get(k),dict) and 0<=now-p[k]['checked']<1800 for k in ('FRED:DGS10','FRED:DFEDTARU'))}
     from atlas_notes import risk
     risks=[] if risk(d,now).startswith('Takvim') else ['haber penceresi']
-    if len(fs)<6:risks.append('dilim eksik')
+    if len(fs)<len(layers.periods):risks.append('dilim eksik')
     if a in ('XAU','XAG'):
         dx=d.get('TradingView',{}).get('DXY')
         if not dx or not 0<=now-dx[0]<900:risks.append('DXY teyidi yok')

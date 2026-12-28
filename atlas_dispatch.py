@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /haber /tekrar /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /yardim'
 
 
 def urgent_research(card,previous,now):
@@ -36,6 +36,9 @@ def command(m,chat,now):
 
 def answer(cmd,arg,d,now):
     if cmd=='/yardim':return HELP
+    if cmd=='/strateji':
+        import atlas_validation
+        return ui.esc('\n'.join(f"{k} · {v['samples']}/{v['recorded']} · "+('PAPER uygun' if v['eligible'] else 'araştırma') for k,v in atlas_validation.reports.items()) or 'Örnek bekleniyor')
     if cmd=='/haber':
         import atlas_global
         sources=atlas_global.health.copy()
@@ -162,7 +165,10 @@ def run(status):
                 else:
                     cards=ui.st.evaluate(r,now)
                     best=max(cards.values(),key=lambda c:(ui.st.eligible(c),c['score']))
-                    text=ui.message(r,best,d or {},now)
+                    if r.get('setups'):
+                        import atlas_technical
+                        text=ui.esc(atlas_technical.summary(r,r['setups'][0]))
+                    else:text=ui.message(r,best,d or {},now)
                     r=oriented(r,best)
                 put(key,text,rich=True,priority=1)
             photos.put_nowait((key,r))
@@ -330,6 +336,26 @@ def run(status):
             return True
         return False
 
+    def technical_alert(rows,d,now):
+        import atlas_technical as tech,atlas_global,hashlib
+        seen=state.setdefault('technicalSeen',{})
+        if now-seen.get('last',0)<120:return
+        for row in radar.rank(rows,now):
+            sym=row['symbol']
+            if not row.get('setups') or now-seen.get(sym,0)<1800:continue
+            valid=tech.evaluate(row,now,atlas_global.active.get(sym))
+            if not valid:continue
+            setup=next((s for s in valid if s['kind']=='Haber İvmesi'),valid[0])
+            if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
+            key=f"research/tech/{sym}/{setup['bar']}"
+            text=tech.summary(row,setup)
+            name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
+            try:(Path('runtime')/name).write_bytes(research.png(dict(row,strategy=setup['kind'])))
+            except (ValueError,OSError,KeyError):name=None
+            seen['last']=seen[sym]=now
+            put(key,text,name,priority=2)
+            return
+
     def schedule():
         nonlocal last,last_wide
         time.sleep(2)
@@ -383,6 +409,7 @@ def run(status):
                 changed=True
             import atlas_global
             atlas_global.drain(put,now)
+            technical_alert(rows,d,now)
             for url,text in atlas_tracking.news(stories,now):
                 if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(will list|trading starts|launches perpetual)\b',text,re.I) and not atlas_global.identify(text):
                     put('verified-news/gate/'+url.split('/')[-1],text,priority=1)
@@ -463,7 +490,7 @@ def outcomes(history,sent,now,prop=None,quotes=None):
     for a in list(history.values()):
         uid=a.get('uid')
         if not uid or (uid not in sent and not a.get('entered')) or not a.get('plan') or a.get('invalid') or a.get('closed'):continue
-        if now-sent.get(uid,a.get('sent',0))>3600:
+        if now-sent.get(uid,a.get('sent',0))>60*a.get('maxMinutes',60):
             if a.get('entered') and a.get('profile')=='prop' and not a.get('closed'):
                 q=(quotes or {}).get(a['symbol'],{})
                 if q.get('fresh') and 0<=now-q.get('book_ticker',0)<10:

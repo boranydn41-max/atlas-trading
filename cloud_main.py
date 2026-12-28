@@ -29,7 +29,7 @@ def main():
     with storage.exclusive('atlas'):
         atlas_log.install()
         Path('runtime/atlas.stop').unlink(missing_ok=True)
-        print('ATLAS intelligence-4.0 | PAPER | worker started; no live orders',flush=True)
+        print('ATLAS intelligence-4.2 | PAPER | worker started; no live orders',flush=True)
         threading.Thread(target=report,daemon=True).start()
         try:atlas_live.main()
         except KeyboardInterrupt:pass

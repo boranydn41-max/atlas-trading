@@ -6,8 +6,8 @@ import atlas_radar as radar, atlas_telegram
 import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
-VERSION='4.0'
-BUILD='intelligence-4.0'
+VERSION='4.2'
+BUILD='intelligence-4.2'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
@@ -394,7 +394,8 @@ def main():
                     status[name]=err(e)
                 time.sleep(15)
     import atlas_prop,atlas_social,atlas_history
-    import atlas_global
+    import atlas_global,atlas_validation
+    spawn(service,'walk_forward',atlas_validation.worker,status)
     spawn(service,'global_news',atlas_global.worker,status)
     spawn(service,'atlas_pump180',atlas_history.worker,status)
     spawn(service,'atlas_prop',atlas_prop.worker,status)
