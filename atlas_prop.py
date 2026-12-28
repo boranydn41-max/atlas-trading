@@ -42,24 +42,29 @@ def profile(d,db,now):
                 if not macro['DXY']:row['reasons'].append('DXY eksik')
             if not isinstance(macro['BLS'],(float,int)) or not 0<=now-macro['BLS']<86400:row['reasons'].append('takvim eski')
             if any(abs(t-now)<=900 for t,_ in calendar) or any(now-z[0]<900 for z in events):row['reasons'].append('haber penceresi')
-            f=fx_frame(db,a,now) if fx else d.get('GateREST',{}).get(sym+'5')
-            if not f or not 0<=now-f['t']<300:continue
-            side=f['bos']
-            row.update(status='analiz',price=f['c'],bar=f['t'],rsi=f.get('rsi'),bos=side,
+            import atlas_major,atlas_breakout
+            if fx:
+                rows=db.execute("select t,value,rsi,source from feed where key=? and n=15 and verified=1 and received<=? and t<=? order by t desc limit 22",(a,now,now)).fetchall()
+                f=atlas_major.fx_close_frame(rows,now)
+                if not f:
+                    row['reasons'].append('15m kapanış kırılımı veya ardışık veri yok')
+                    continue
+            else:f=d.get('GateREST',{}).get(sym+'15')
+            if not atlas_major.fresh(f,15,now):continue
+            row.update(status='15m analiz',price=f['c'],bar=f['t'],rsi=f.get('rsi'),bos=f.get('bos',0),
                        support=f['support'],resistance=f['resistance'],source=f.get('src',row['source']))
-            if not side:continue
-            if len(row['reasons'])>1:continue
             if fx:
                 row['reasons'].append('yalnız kapanış verisi, gerçek ATR ve defter yok')
                 continue
-            upper=d['GateREST'].get(sym+'15')
-            if not upper or not 0<=now-upper['t']<900 or upper['trend']!=side:
-                row['reasons'].append('15m teyitsiz')
+            if len(row['reasons'])>1:continue
+            focus=atlas_breakout.focus(a,d,now)
+            if not focus:
+                row['reasons'].append('15m yapı / üst trend / sonraki 5m / akış teyidi eksik')
                 continue
+            _,f,side,level,kind=focus
             q=d.get('GateWS',{}).get(sym,{})
             m=d.get('GateContracts',{}).get(sym,{})
-            if not q.get('fresh') or not 0<=now-m.get('checked',0)<120:continue
-            projection=atlas_scenario.scenario(sym,'PROP',side,f,q,m,dict(balance=balance),now)
+            projection=atlas_scenario.scenario(sym,kind,side,dict(f,breakLevel=level),q,m,dict(balance=balance),now)
             if projection:row['gateOnlyScenario']=projection
             else:row['reasons'].append('Gate risk kontrolünden geçmedi')
         except (ValueError,KeyError,TypeError,ArithmeticError) as e:row['error']=type(e).__name__
