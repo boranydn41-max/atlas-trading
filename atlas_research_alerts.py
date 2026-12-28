@@ -54,3 +54,36 @@ def tracked(ident,label,row,card,now,history):
           f'Eksik teyit: {need}\nRiskler: {risks}\n'
           'Islem sinyali veya emir onayi degildir.')
     return f'research-watch/tracked/{ident}/{int(row["checked"])}',text
+
+
+PUMP_LEVELS=(10,20,30,50,75,100,150,200,300,500)
+
+def pump_milestones(pool,stamp,now,active,history):
+    """Fresh verified perpetual ticker observations, not entry signals.
+    Caller records only queued milestones. No deep-analysis dependency.
+    """
+    if not 0<=now-stamp<=45 or not active:return []
+    candidates=[]
+    for symbol,market in pool.items():
+        if symbol not in active or not symbol.endswith('_USDT'):continue
+        x=market.get('future') or {}
+        try:
+            day,price,volume,spread=(float(x[k]) for k in ('day','last','volume','spread'))
+        except (KeyError,TypeError,ValueError):continue
+        if not all(map(math.isfinite,(day,price,volume,spread))):continue
+        if price<=0 or volume<=0 or spread<0:continue
+        level=max((v for v in PUMP_LEVELS if day>=v),default=0)
+        if not level:continue
+        previous=history.get(symbol,{})
+        if now-previous.get('t',0)<86400 and level<=previous.get('level',0):continue
+        # High spread/low liquidity does not hide market events; label the limitation.
+        risk=' · Düşük likidite/geniş spread' if volume<100000 or spread>50 else ''
+        text=(f'🚨 <b>ATLAS · PUMP RADARI</b>\n'
+              f'<b>{symbol.replace("_","/")} · 24s +%{day:.2f}</b>\n'
+              '━━━━━━━━━━━━━━━\n'
+              f'Eşik: +%{level} · Gate USDT perpetual\n'
+              f'Fiyat: {price:.8g} · 24s kotasyon hacmi: {volume:,.0f}\n'
+              f'Spread: {spread:.1f} bp{risk}\n'
+              'Derin analiz için öncelikli inceleme. Bu bir piyasa hareketi uyarısıdır; giriş veya LONG/SHORT emri değildir.')
+        candidates.append((level,day,symbol,text))
+    return sorted(candidates,reverse=True)
