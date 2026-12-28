@@ -6,8 +6,8 @@ import atlas_radar as radar, atlas_telegram
 import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
-VERSION='5.1'
-BUILD='intelligence-5.1-cohort'
+VERSION='5.2'
+BUILD='intelligence-5.2-gemini'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
