@@ -125,7 +125,12 @@ def indicators(points,now):
 def cycle(health,update,now):
     state=json.loads(LEDGER.read_bytes()) if LEDGER.exists() else {'calls':[]}
     calls,interval=budget(state['calls'],now)
+    # Reserve free-plan capacity for candidate research rather than spending it all on dominance.
+    if interval:interval=max(900,interval)
     state['calls']=calls
+    research_calls=state.setdefault('agentCalls',{})
+    for name in ('caps','profile'):
+        research_calls[name]=[t for t in research_calls.get(name,[]) if 0<=now-t<86400]
     health['cgBudget']=dict(used=len(calls),limit=LIMIT,interval=interval)
     if health.get('supplyChecked',0)<now-600 and isinstance(health.get('supply'),dict):
         health['supply']='expired'
@@ -150,35 +155,40 @@ def cycle(health,update,now):
                     if 'cgTime' in keys and not 0<=now-float(saved['cgTime'])<172800:continue
                     discovery.cache.update({k:saved[k] for k in keys})
             except (OSError,TypeError,ValueError,AttributeError):pass
-    # Use spare budget only. Failed refreshes also count toward the rolling limit.
-    horizon=WINDOW if not calls else max(300,WINDOW-(now-min(calls)))
-    spare=int(LIMIT*.98)-len(calls)-math.ceil(horizon/interval)
-    supply_period=next((p for p in (600,900,1800,3600) if math.ceil(horizon/p)<=spare),3600)
-    jobs=[('global','global',interval),('supply',MARKETS,max(supply_period,interval))]
+    # 31-day upper bound under normal cadence: global 2976, supply 744,
+    # catalog 31, candidate caps/profile 2232 each, trending 744 = 8959.
+    # All attempts, including failures, still count toward the shared 9800-call ceiling.
+    jobs=[('global','global',interval),('supply',MARKETS,max(3600,interval))]
     if discovery.cache.get('gateTime'):
         jobs.append(('catalog','coins/list?include_platform=true',86400))
         ids=discovery.cg_targets()
         if ids:
-            page=int(now//14400)%math.ceil(len(ids)/100)
-            # Prioritize early-band candidates in the existing budgeted market-data request.
             import atlas_agent
             names=atlas_agent.mapped(now)
             early=list(dict.fromkeys(names[z['symbol'][:-5]] for z in atlas_agent.candidates(now) if z['symbol'][:-5] in names))
+            caps=discovery.cache.get('caps',{})
+            missing=[cid for cid in early if not 0<=now-caps.get(cid,{}).get('t',0)<600]
+            page=int(now//14400)%math.ceil(len(ids)/100)
             rotated=ids[100*page:100*page+100]
             chosen=list(dict.fromkeys(early[:40]+rotated))[:100]
-            jobs.append(('caps','coins/markets?vs_currency=usd&per_page=100&ids='+','.join(chosen),max(1800,interval)))
+            # New pump candidates can trigger a budgeted batch immediately, not at the next hourly slot.
+            if len(research_calls['caps'])<72 and (missing or now-state.get('caps',0)>=1800):
+                jobs.append(('caps','coins/markets?vs_currency=usd&per_page=100&ids='+','.join(chosen),60))
             target=atlas_agent.profile_target(now)
-            if target and spare>math.ceil(horizon/supply_period)+math.ceil(horizon/3600)+100:
+            if target and len(research_calls['profile'])<72:
                 symbol,cid=target
-                jobs.append(('profile','coins/'+cid+'?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false',max(900,interval)))
-    if spare>math.ceil(horizon/supply_period)+math.ceil(horizon/3600)+50:
-        jobs.append(('trending','search/trending',3600))
+                if now-atlas_agent.attempts.get(('cg',cid),0)>=300:
+                    jobs.append(('profile','coins/'+cid+'?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false',60))
+    jobs.append(('trending','search/trending',max(3600,interval)))
+    health['cgAgentBudget']={k:dict(used=len(v),limit24h=72) for k,v in research_calls.items()}
     for name,endpoint,period in jobs:
         if len(calls)>=int(LIMIT*.98):break
         slot=int(now//period)*period
         if state.get(name,0)>=slot or now<state.get('retry',0):continue
         state[name]=now
         calls.append(now)
+        if name in research_calls:research_calls[name].append(now)
+        if name=='profile':atlas_agent.attempts['cg',cid]=now
         storage.atomic(LEDGER,state)
         health['cgBudget']=dict(used=len(calls),limit=LIMIT,interval=interval)
         try:
@@ -225,7 +235,7 @@ def collect(health,update):
             cycle(health,update,time.time())
             health.pop('cgStorage',None)
         except Exception as exc:health['cgStorage']=problem(exc)
-        time.sleep(300-time.time()%300+1)
+        time.sleep(60-time.time()%60+1)
 
 def basket(xml,now):
     day=next(x for x in ET.fromstring(xml).iter() if 'time' in x.attrib)
