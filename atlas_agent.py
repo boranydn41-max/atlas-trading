@@ -120,3 +120,59 @@ def context(symbol,now):
     n=media.get(cid,{})
     return dict(id=cid,profile=p if 0<=now-p.get('checked',0)<3600 else {},
         media=n if 0<=now-n.get('t',0)<600 else {})
+
+
+def report(row,z,now,context_data,official=(),social=None):
+    """Only notify a genuinely researched early-band candidate, not a ticker or a 5m BOS."""
+    if row.get('symbol')!=z.get('symbol') or not 0<=now-row.get('checked',0)<90 or not 10<=z['day']<=30:return
+    if not z.get('liquid'):return
+    fs=row.get('frames') or {}
+    f,h=fs.get('5m') or {},fs.get('15m') or {}
+    x=row.get('micro') or {}
+    if not (0<=now-f.get('t',0)<300 and 0<=now-h.get('t',0)<900):return
+    def number(v):return isinstance(v,(int,float)) and math.isfinite(v)
+    if not all(number(v) for v in (f.get('rv'),f.get('rsi'),h.get('rsi'),h.get('adx'))):return
+    if not (0<=now-x.get('flowTime',0)<90 and number(x.get('cvd')) and x['cvd']>0):return
+    if f['rv']<1.5:return
+    spot=x.get('spotDelta') if 0<=now-x.get('spotTime',0)<90 else None
+    oi=x.get('oi') if 0<=now-x.get('oiTime',0)<610 else None
+    if number(spot) and spot<0:return
+    p=context_data.get('profile') or {}
+    cap=(row.get('fundamental') or {}).get('cap') or p.get('cap') or {}
+    if not 0<=now-cap.get('t',0)<3600:cap={}
+    news=(context_data.get('media') or {}).get('items') or []
+    project=bool(p.get('description') or p.get('categories'))
+    has_cap=number(cap.get('market_cap')) and cap['market_cap']>0
+    if not (project or has_cap or official or news):return
+    name=escape(row['symbol'].replace('_','/'))
+    lines=['⚡ <b>ATLAS · ARAŞTIRILMIŞ ERKEN MOMENTUM</b>',f'<b>{name} · 24s +%{z["day"]:.2f}</b>',
+        '━━━━━━━━━━━━━━━','<b>📊 Teknik ve emir akışı</b>',
+        f'Fiyat {z["price"]:.8g} · 5m göreli hacim {f["rv"]:.2f}×',
+        f'5m RSI {f["rsi"]:.1f} · 15m RSI {h["rsi"]:.1f} · ADX {h["adx"]:.1f}',
+        f'15m trend '+{1:'yukarı',-1:'aşağı',0:'nötr'}.get(h.get('trend'),'belirsiz'),
+        f'Vadeli CVD {x["cvd"]:.6g}']
+    if number(spot):lines.append(f'Spot akış {spot:.6g}')
+    if number(oi):lines.append(f'OI değişim oranı %{100*oi:+.2f}')
+    if f['rsi']>=75:lines.append('Risk: 5m RSI yüksek, hareketi kovalamak için giriş teyidi yok.')
+    if h.get('trend')==-1:lines.append('Risk: 15m trend aşağı; henüz dönüş kanıtı yok.')
+    lines.append('<b>🌐 Proje ve temel araştırma</b>')
+    if project:
+        lines.append(escape(p.get('name','')+' · '+', '.join(p.get('categories',[]))))
+        if p.get('description'):lines.append('CoinGecko proje özeti: '+escape(p['description'][:240]))
+        if p.get('homepage'):lines.append('Proje bağlantısı: '+escape(p['homepage']))
+    if has_cap:
+        lines.append(f'Piyasa değeri {cap["market_cap"]:,.0f} USD')
+        for k,label in [('fully_diluted_valuation','FDV (USD)'),('circulating_supply','Dolaşım'),('max_supply','Maksimum arz')]:
+            if number(cap.get(k)):lines.append(f'{label}: {cap[k]:,.0f}')
+    cid=context_data.get('id')
+    if isinstance(cid,str) and re.fullmatch('[a-z0-9-]{1,100}',cid):
+        lines.append('Kimlik ve veri: https://www.coingecko.com/en/coins/'+cid)
+    for item in list(official)[:2]:
+        lines.append('Resmî/izlenen kaynak: '+escape(str(item.get('source',''))+' · '+str(item.get('title',''))[:160]+' · '+str(item.get('url',''))))
+    for item in news[:2]:
+        lines.append('GDELT haber adayı (nedensellik teyitsiz): '+escape(item['title'][:160])+' · '+escape(item['url']))
+    if social:
+        lines.append('X/Reddit özgün örnekleri: '+' · '.join(escape(k)+': '+str(v.get('current',0)) for k,v in social.items()))
+    if not official and not news:lines.append('Yükselişin nedeni henüz doğrulanmadı; proje verisi katalizör değildir.')
+    lines.append('Araştırma gözlemi · Giriş önerisi değil.')
+    return '\n'.join(lines)
