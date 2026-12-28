@@ -1,5 +1,8 @@
 """Replay recorded decisions against later closed bars, never against the decision candle."""
 import json
+import math
+import atlas_horizons as horizons
+from statistics import stdev
 import queue
 import sqlite3
 import time
@@ -32,11 +35,33 @@ def replay(signal,bars):
         return t+60,side*(exit_price/entry-1)-plan['costBp']/10000
 
 
+def metrics(values):
+    gains=sum(max(0,v) for v in values)
+    losses=-sum(min(0,v) for v in values)
+    equity=peak=1.
+    drawdown=0.
+    for v in values:
+        equity*=1+v
+        peak=max(peak,equity)
+        drawdown=max(drawdown,1-equity/peak)
+    report=dict(count=len(values),netSum=sum(values),maxDrawdown=drawdown,
+                profitFactor=gains/losses if losses else None,
+                winRate=sum(v>0 for v in values)/len(values) if values else None,
+                expectancy=mean(values) if values else None)
+    if len(values)>=30:
+        sd=stdev(values)
+        downside=math.sqrt(sum(min(v,0)**2 for v in values)/len(values))
+        report.update(sharpe=mean(values)/sd if sd else None,
+                      sortino=mean(values)/downside if downside else None)
+    return report
+
+
 def walk_forward(rows):
     """Expanding calibration windows, three non-overlapping later blocks, purge open trades."""
     rows=sorted(rows)
     size=len(rows)//5
     result=dict(samples=len(rows),eligible=False,folds=[],meanNet=mean(r[2] for r in rows) if rows else None)
+    result.update(metrics([r[2] for r in sorted(rows,key=lambda z:z[1])]))
     if size<12:return result
     for i in range(2,5):
         test=rows[i*size:(i+1)*size if i<4 else None]
@@ -49,6 +74,13 @@ def walk_forward(rows):
 
 def init(db):
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS horizon_samples(
+        symbol TEXT, horizon TEXT, at INTEGER, due INTEGER, spec TEXT, net REAL, reason TEXT,
+        PRIMARY KEY(symbol,horizon,at));
+    CREATE INDEX IF NOT EXISTS horizon_open ON horizon_samples(symbol,reason,due);
+    CREATE TABLE IF NOT EXISTS audit_baseline(symbol TEXT PRIMARY KEY, at INTEGER, price REAL, stage TEXT);
+    CREATE TABLE IF NOT EXISTS rejected(symbol TEXT, model TEXT, at INTEGER, reason TEXT,
+        PRIMARY KEY(symbol,model,at));
     CREATE TABLE IF NOT EXISTS trials(
         model TEXT, symbol TEXT, decision INTEGER, until INTEGER, spec TEXT,
         closed INTEGER, net REAL, PRIMARY KEY(model,symbol,decision));
@@ -56,10 +88,56 @@ def init(db):
     """)
 
 
-def observe(db,symbol,now,bars,signals):
+def sample(db,symbol,now,candidates,x):
+    # Sparse quotes cannot establish the order of intrabar TP/SL touches.
+    if not 0<=now-x.get('book_ticker',0)<15:return
+    if not 0<x.get('bid',0)<=x.get('ask',0)<math.inf:return
+    mid=(x['bid']+x['ask'])/2
+    previous=db.execute('select at,price,stage from audit_baseline where symbol=?',(symbol,)).fetchone()
+    if previous and 3600<=now-previous[0]<=7200 and mid>=previous[1]*1.1:
+        reason=previous[2]
+        if db.execute('select 1 from rejected where symbol=? and at>=?',(symbol,previous[0]-300)).fetchone():
+            reason='risk/plan filtresi'
+        db.execute('insert or ignore into rejected values(?,?,?,?)',(symbol,'audit',int(now),reason))
+        horizons.recent.append(f"{symbol} · {mid/previous[1]-1:+.1%} · {reason}")
+    if not previous or now-previous[0]>=3600:
+        db.execute('insert or replace into audit_baseline values(?,?,?,?)',
+                   (symbol,int(now),mid,'vade adayı vardı' if candidates else 'vade teyidi veya veri eksik'))
+    for cmd,at,due,spec in db.execute(
+            'select horizon,at,due,spec from horizon_samples where symbol=? and reason is null',(symbol,)).fetchall():
+        a=json.loads(spec)
+        side=a['side']
+        risk=abs(a['entry']-a['stop'])
+        move=side*(mid-a['entry'])
+        reason='SL' if move<=-risk else 'TP' if move>=2*risk else 'time' if now>=due else None
+        if not reason:continue
+        late=now-due>min(3600,a['hold']*6)
+        net=None if late else move/a['entry']-a['cost']/10000
+        db.execute('update horizon_samples set net=?,reason=? where symbol=? and horizon=? and at=?',
+                   (net,'missing' if late else reason,symbol,cmd,at))
+    for cmd,a in candidates.items():
+        if not a['at']<=now<a['expires']:continue
+        if db.execute('select 1 from horizon_samples where symbol=? and horizon=? and due>?',
+                      (symbol,cmd,now)).fetchone():continue
+        db.execute('insert or ignore into horizon_samples values(?,?,?,?,?,NULL,NULL)',
+                   (symbol,cmd,int(now),int(now+a['hold']*60),json.dumps(a)))
+
+
+def summary(db):
+    result={}
+    for cmd in horizons.RULES:
+        rows=db.execute('select net,reason from horizon_samples where horizon=? order by at',(cmd,)).fetchall()
+        values=[v for v,r in rows if v is not None]
+        result[cmd]=dict(metrics(values),recorded=len(rows),
+                         tp=sum(r=='TP' for _,r in rows),sl=sum(r=='SL' for _,r in rows))
+    return result
+
+
+def observe(db,symbol,now,bars,signals,candidates=None,x=None):
     with db:
-        for model,at,spec in db.execute('select model,decision,spec from trials where symbol=? and closed is null and until<=?',
-                                         (symbol,now)):
+        if x:sample(db,symbol,now,candidates or {},x)
+        for model,at,spec in db.execute('select model,decision,spec from trials where symbol=? and closed is null and until<=? and until>=?',
+                                         (symbol,now,now-7800)):
             signal=json.loads(spec)
             outcome=replay(signal,[z for z in bars if z[0]>at and z[0]+60<=now])
             if outcome:
@@ -95,9 +173,19 @@ def worker(status):
             now=time.time()
             if now>=due:
                 with db:db.execute('delete from trials where decision<?',(now-180*86400,))
+                with db:
+                    db.execute('delete from horizon_samples where at<?',(now-365*86400,))
+                    db.execute('delete from rejected where at<?',(now-180*86400,))
+                status['horizonStats']=summary(db)
                 reports=evaluate(db)
                 status['validation']=reports
                 due=now+600
+            with db:
+                while not horizons.events.empty():
+                    sym,kind,at=horizons.events.get_nowait()
+                    db.execute('insert or ignore into rejected values(?,?,?,?)',
+                               (sym,kind,int(at)//300*300,'scenario'))
+                    horizons.recent.append(sym+' · '+kind+' · risk/plan filtresi')
             try:job=jobs.get(timeout=10)
             except queue.Empty:continue
             observe(db,*job)
