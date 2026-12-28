@@ -55,7 +55,7 @@ def store_profile(cid,data,now):
     project=dict(checked=now,id=cid,name=clean(data.get('name'))[:120],
         description=clean((data.get('description') or {}).get('en'))[:500],
         categories=[clean(x)[:80] for x in (data.get('categories') or [])[:4]],
-        homepage=homepage,cap=cap)
+        homepage=homepage,cap=cap,accounts=__import__('atlas_social_identity').profile_accounts(data))
     profiles[cid]=project
     return project
 
@@ -175,8 +175,8 @@ def report(row,z,now,context_data,official=(),social=None):
         lines.append('Resmî/izlenen kaynak: '+escape(str(item.get('source',''))+' · '+str(item.get('title',''))[:160]+' · '+str(item.get('url',''))))
     for item in news[:2]:
         lines.append('GDELT haber adayı (nedensellik teyitsiz): '+escape(item['title'][:160])+' · '+escape(item['url']))
-    if social:
-        lines.append('X/Reddit özgün örnekleri: '+' · '.join(escape(k)+': '+str(v.get('current',0)) for k,v in social.items()))
+    import atlas_social_identity
+    lines.extend(escape(v) for v in atlas_social_identity.lines(row['symbol'],p,social))
     if searched:lines.append('GDELT: son 24 saat proje adıyla tarandı; eşleşen başlık '+str(len(news))+'.')
     if not official and not news:lines.append('Yükselişin nedeni henüz doğrulanmadı; proje verisi katalizör değildir.')
     lines.append('Araştırma gözlemi · Giriş önerisi değil.')
