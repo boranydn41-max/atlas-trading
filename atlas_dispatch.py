@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
 
 
 def research_delivery_state(state,now):
@@ -154,7 +154,11 @@ def command(m,chat,now):
     origin=m.get('chat',{})
     if not words or origin.get('type')!='private' or str(origin.get('id'))!=chat or str(m.get('from',{}).get('id'))!=chat or not -10<=now-m.get('date',0)<300:return
     cmd=words[0].split('@')[0].lower()
+    if cmd=='/sohbet':return cmd,' '.join(words[1:])[:1600]
     if cmd.startswith('/') and cmd in HELP.split():return cmd,' '.join(words[1:3]).upper()
+    if not cmd.startswith('/'):
+        import atlas_gemini
+        if atlas_gemini.mode()=='enabled':return '/sohbet',m['text'].strip()[:1600]
 
 
 def answer(cmd,arg,d,now):
@@ -288,6 +292,7 @@ def run(status):
     lock=threading.RLock()
     jobs=queue.Queue(32)
     photos=queue.Queue(12)
+    chats=queue.Queue(8)
     def save():storage.atomic(path,state)
     def put(key,text,photo=None,rich=False,priority=2,proof=None,signal=None,candles=None):
         with lock:
@@ -337,6 +342,11 @@ def run(status):
     def respond():
         with lock:items=list(state.get('requests',{}).items())
         for key,(cmd,arg) in items:
+            if cmd in ('/sohbet','/sohbettemizle'):
+                if key not in scheduled and not chats.full():
+                    scheduled.add(key)
+                    chats.put_nowait((key,cmd,arg))
+                continue
             if cmd in ('/analiz','/grafik'):
                 if key not in scheduled and not jobs.full():
                     scheduled.add(key)
@@ -344,7 +354,7 @@ def run(status):
                 continue
             now=time.time()
             if cmd=='/ajan':
-                import atlas_llm
+                import atlas_llm,atlas_gemini
                 info=status.get('llmAgent',{}).copy()
                 a=status.get('agentResearch',{})
                 cohort=status.get('researchCohort',{})
@@ -354,6 +364,9 @@ def run(status):
                     receipts=[x for x in state.get('receipts',[]) if x.get('key','').startswith('research/agent/')]
                 detail=['🧠 ATLAS · WEB ARAŞTIRMA AJANI',
                     'Sürüm: '+str(snapshot.get('build','snapshot yok')),
+                    'Gemini sohbet: '+atlas_gemini.mode()+' · '+atlas_gemini.MODEL,
+                    'Gemini son hata: '+str(status.get('geminiChat',{}).get('error') or 'yok'),
+                    'Gemini son 24s istek: '+str(status.get('geminiChat',{}).get('used24h','henüz yok'))+'/'+str(atlas_gemini.limit()),
                     'Mod: '+atlas_llm.mode(),
                     'Son 24s erken yakalanan / 2s takip: '+str(cohort.get('detected24h',0))+'/'+str(cohort.get('tracking',0)),
                     'Takipte +30 üstüne geçen / +100 gören: '+str(cohort.get('crossed30',0))+'/'+str(cohort.get('reached100',0)),
@@ -410,6 +423,42 @@ def run(status):
                 state['requests'].pop(key,None)
                 save()
         time.sleep(.5)
+    def converse():
+        key,cmd,arg=chats.get()
+        try:
+            with lock:
+                if key not in state.get('requests',{}):return
+                memory=state.get('geminiMemory',{})
+                history=list(memory.get('turns',[]))
+                previous=list(memory.get('symbols',[]))
+            import atlas_gemini
+            if cmd=='/sohbettemizle':
+                with lock:
+                    state.pop('geminiMemory',None)
+                    save()
+                put(key,'Atlas yerel sohbet hafızası temizlendi. Sağlayıcı kayıtları bu işlemle silinmez.',priority=1)
+                return
+            if not arg:
+                put(key,'Örnek: BANK ve MAGMA neden hareket ediyor? API aktifse normal mesaj da gönderebilirsin.',priority=1)
+                return
+            info=status.setdefault('geminiChat',{})
+            info.update(mode=atlas_gemini.mode(),model=atlas_gemini.MODEL)
+            text,selected,turns=atlas_gemini.answer(arg,history,previous,time.time(),info)
+            if turns is not None:
+                with lock:
+                    state['geminiMemory']=dict(turns=turns,symbols=selected)
+                    save()
+            put(key,'🧠 ATLAS AI · Gemini\n'+text,priority=1)
+        except Exception as exc:
+            code=getattr(exc,'code',None)
+            status.setdefault('geminiChat',{})['error']=code or type(exc).__name__
+            put(key,'Gemini yanıtı alınamadı. /ajan ile hata koduna bakabilirsin. Piyasa taraması devam ediyor.',priority=1)
+        finally:
+            with lock:
+                state.get('requests',{}).pop(key,None)
+                scheduled.discard(key)
+                save()
+            chats.task_done()
     def analyze():
         key,cmd,arg=jobs.get()
         with lock:
@@ -529,7 +578,7 @@ def run(status):
     save()
     status['notificationMode']='PAPER · teyitli sinyal/haber/arıza + seçilmiş araştırma; rutin 30 dk, güçlü gelişme 2 dk'
     status['telegram']='aktif'
-    for name,fn in [('poll',poll),('telegram',send),('commands',respond),('analysisCommand',analyze),('chartWorker',chart)]:
+    for name,fn in [('poll',poll),('telegram',send),('commands',respond),('analysisCommand',analyze),('geminiChatWorker',converse),('chartWorker',chart)]:
         threading.Thread(target=worker,args=(name,fn),daemon=True).start()
     with lock:
         watch=state.setdefault('watch',{})
