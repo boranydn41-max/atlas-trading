@@ -39,6 +39,53 @@ def research_candidate(row,card,now):
     return all(k in p for k in ('pozitif CVD','spot alım','hacim anomalisi')) and any(k in p for k in ('birikim','daralan bant','yukarı yapı','kırılım','OI artışı'))
 
 
+def growth_context(row,now):
+    """Research-only quality gate. Initial thresholds, not calibrated probabilities."""
+    import math
+    fs=row.get('frames') or {}; x=row.get('micro') or {}
+    if row.get('quality')=='STALE' or not 0<=now-row.get('checked',0)<120:return None
+    f,m,h=(fs.get(k) or {} for k in ('5m','15m','1h'))
+    for z,period in ((f,300),(m,900),(h,3600)):
+        if not 0<=now-z.get('t',0)<period:return None
+    def finite(*values):return all(isinstance(v,(int,float)) and math.isfinite(v) for v in values)
+    price=f.get('c'); atr=f.get('atr'); vw=f.get('vwap'); day=x.get('futureDay',x.get('day'))
+    bid=x.get('bid'); oi=x.get('oi'); cvd=x.get('cvd'); spot=x.get('spotDelta')
+    if not finite(price,atr,vw,day,bid,oi,cvd,spot,f.get('rsi'),m.get('rsi'),h.get('rsi'),f.get('rv'),m.get('adx')):return None
+    if min(price,atr,vw,bid)<=0 or not -5<=day<=30:return None
+    if f['rsi']>=75 or m['rsi']>=78 or h['rsi']>=80 or price>vw+3*atr:return None
+    if x.get('volume',0)<1e6 or x.get('depth',0)<3000 or not 0<=x.get('spread',999)<=12:return None
+    if x.get('repeatRatio',0)>.75 or x.get('negativeCvd') or x.get('buyFading'):return None
+    if not (0<=now-x.get('flowTime',0)<90 and 0<=now-x.get('spotTime',0)<90 and 0<=now-x.get('oiTime',0)<610 and 0<=now-x.get('book_ticker',0)<60):return None
+    if min(cvd,spot)<=0 or not 0<=oi<=.12 or f['rv']>15:return None
+    if abs(x.get('rate') or 0)>.001 or abs(x.get('basis') or 0)>.012:return None
+    if m.get('trend')==-1 or h.get('trend')==-1:return None
+    levels=[z.get('resistance') for z in (f,m,h)]
+    if not all(finite(v) and v>0 for v in levels):return None
+    ref=max(price,bid)
+    overhead=min((v for v in levels if v>ref),default=None)
+    room=(overhead/ref-1)*100 if overhead else None
+    # A base can be near resistance; it is not an accepted breakout.
+    a=m.get('advanced') or {}; fa=f.get('advanced') or {}
+    base=(a.get('squeeze') or a.get('phase')=='birikim adayı' or fa.get('phase')=='birikim adayı')
+    changes=row.get('changes') or {}; move=changes.get('15')
+    if base and finite(move) and abs(move)<=2 and f['rsi']<68 and 1.15<=f['rv'] and price<=vw+1.5*atr and f.get('bos')!=1:
+        return dict(stage='ERKEN BİRİKİM',room=room,flow=x['flowTime'],spot=x['spotTime'])
+    # Continuing momentum needs accepted structure, not simply a candle near resistance.
+    if m.get('adx',0)<20 or m.get('trend')!=1 or h.get('trend')!=1:return None
+    if not (f.get('retest')==1 or m.get('retest')==1 or (m.get('bos')==1 and bid>=m['resistance'])):return None
+    if bid<vw or (room is not None and room<max(1.0,100*atr/ref)):return None
+    if f['rv']<1.3:return None
+    return dict(stage='TREND DEVAMI',room=room,flow=x['flowTime'],spot=x['spotTime'])
+
+
+def growth_sample(previous,evidence,now):
+    if not evidence:return None,False
+    if not previous or now-previous['at']>600 or previous['stage']!=evidence['stage']:
+        return dict(evidence,at=now),False
+    ready=(evidence['flow']-previous['flow']>=90 and evidence['spot']-previous['spot']>=90)
+    return previous,ready
+
+
 def observed_technical(row,now):
     """Closed-bar evidence only; no plan, no order, no claimed win rate."""
     import math
@@ -265,6 +312,8 @@ def run(status):
                         'Teknik kurulumlu aday: '+str(diag.get('technical',0)),
                         'Geniş radar piyasa sayısı: '+str(radar.latest.get('count',0)),
                         'Önemli teknik gözlem: '+str(status.get('observationScan',{}).get('qualified',0)),
+                        'Birikim/devam ilk örnek: '+str(status.get('growthScan',{}).get('first',0)),
+                        'Birikim/devam iki ayrı örnek: '+str(status.get('growthScan',{}).get('ready',0)),
                         'Son gözlem turu: '+(notes.stamp(status['observationScan']['t']) if status.get('observationScan',{}).get('t') else 'henüz yok'),
                         'Başlıca filtre engelleri: '+str(diag.get('reasons','henüz yok')),
                         'Kuyrukta otomatik: '+str(pending),
@@ -401,6 +450,45 @@ def run(status):
     last=time.time()
     last_wide=0
     started=last
+    growth_samples={}
+    growth_ready={}
+    growth_checked={}
+    def refresh_growth(rows,now):
+        growth_ready.clear()
+        for sym,sample in list(growth_samples.items()):
+            if now-sample['at']>600:
+                growth_samples.pop(sym,None)
+                growth_checked.pop(sym,None)
+        for row in radar.rank(rows,now):
+            sym=row['symbol']
+            if sym in notes.layers.props or sym.rsplit('_',1)[0] in notes.layers.props or not ui.st.future(row):continue
+            try:ev=growth_context(row,now)
+            except (KeyError,TypeError,ValueError,ArithmeticError):continue
+            if not ev:
+                if row['checked']>growth_checked.get(sym,0) and sym in growth_samples:
+                    growth_samples.pop(sym,None)
+                    growth_checked.pop(sym,None)
+                continue
+            prev,ready=growth_sample(growth_samples.get(sym),ev,now)
+            growth_samples[sym]=prev
+            growth_checked[sym]=row['checked']
+            radar.tracking[sym]=max(radar.tracking.get(sym,0),now+600)
+            if ready:growth_ready[sym]=ev
+        status['growthScan']=dict(t=now,first=len(growth_samples),ready=len(growth_ready))
+    def growth_allowed(sym,now,early=False):
+        ev=growth_ready.get(sym)
+        if not ev:return False
+        if early!=(ev['stage']=='ERKEN BİRİKİM'):return False
+        old=state.get('growthSent',{}).get(sym,{})
+        return now-old.get('t',0)>=300 and (old.get('stage')!=ev['stage'] or now-old.get('t',0)>=3600)
+    def growth_sent(sym,now):
+        old=state.setdefault('growthSent',{})
+        old[sym]=dict(t=now,stage=growth_ready[sym]['stage'])
+        state['growthSent']={k:v for k,v in old.items() if now-v['t']<86400}
+    def growth_label(sym):
+        ev=growth_ready[sym]
+        room=ev['room']
+        return ev['stage']+' · '+('Üst direnç mesafesi %'+format(room,'.2f') if room is not None else 'İncelenen seviyelerde üst direnç yok; daha uzak seviyeler belirsiz')+'\nSpot/vadeli pozitif akış: en az 90 sn ayrı iki gözlem (kesintisiz akış garantisi değil).'
     def queue_research(rows,d,now):
         # Strong developments have a separate, bounded fast path.
         # This is observation only; confirmed breakout alerts keep their separate fast path.
@@ -437,6 +525,10 @@ def run(status):
             for kind in order:
                 card=cards.get(kind)
                 if not research_candidate(row,card,now):continue
+                if kind in (ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG) and row['symbol'].rsplit('_',1)[0] not in notes.layers.props:
+                    if not growth_allowed(row['symbol'],now,early=kind==ui.st.EARLY):
+                        reasons['birikim/devam teyidi']+=1
+                        continue
                 repeated=history180.get('count',0)>=2
                 minimum=(50 if repeated else 55) if kind==ui.st.PUMP else (55 if repeated else 60) if kind==ui.st.EARLY else 65 if kind in (ui.st.FADE,ui.st.SHORT) else 60
                 if card.get('score',0)<minimum:continue
@@ -471,6 +563,7 @@ def run(status):
                       dominance=atlas_visual.dominance(d,now))
             text=f"🔎 {kind} · {symbol.replace('_','/')} · {score}/100\nAraştırma · Giriş teyidi yok. " + ' · '.join(list(card['parts'])[:4])
             text+='\nVeri anı: '+notes.stamp(row['checked'])
+            if kind in (ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG) and symbol in growth_ready:text+='\n'+growth_label(symbol)
             if card.get('need'):text+='\nEksik teyit: '+', '.join(card['need'])
             if card.get('risks'):text+='\nVeri sınırlaması: '+', '.join(card['risks'])
             filename=None
@@ -483,6 +576,7 @@ def run(status):
             except Exception as exc:
                 status['researchChartError']=type(exc).__name__
             put(key,text,filename,priority=1 if urgent else 2)
+            if kind in (ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG) and symbol in growth_ready:growth_sent(symbol,now)
             if urgent:digest['urgent']=now
             else:digest['last']=now
             by_candidate[ident]=dict(t=now,score=score,confirmed=bool(card.get('confirmed')),bar=row['bar'])
@@ -503,15 +597,19 @@ def run(status):
             if not 0<=now-row.get('checked',0)<90:continue
             valid=[s for s in row['setups'] if 0<=now-s.get('at',0)<90]
             if not valid:continue
+            valid=[s for s in valid if s['side']<0 or sym.rsplit('_',1)[0] in notes.layers.props or growth_allowed(sym,now,early=s['kind']=='EARLY PUMP')]
+            if not valid:continue
             setup=next((s for s in valid if s['kind']=='Haber İvmesi'),valid[0])
             if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
             key=f"research/tech/{sym}/{setup['bar']}"
             text=tech.summary(row,setup).replace('\\n','\n')+'\nVeri anı: '+notes.stamp(setup['at'])
+            if setup['side']>0 and sym in growth_ready:text+='\n'+growth_label(sym)
             name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
             try:(Path('runtime')/name).write_bytes(research.png(dict(row,strategy=setup['kind'])))
             except (ValueError,OSError,KeyError):name=None
             seen['last']=seen[sym]=now
             put(key,text,name,priority=2)
+            if setup['side']>0 and sym in growth_ready:growth_sent(sym,now)
             return
 
     def observation_alert(rows,d,now):
@@ -521,7 +619,14 @@ def run(status):
         choices=[]
         for row in radar.rank(rows,now):
             try:
-                choices.extend((event['rv'],row,event) for event in observed_technical(row,now))
+                sym=row['symbol']
+                events=observed_technical(row,now)
+                if sym.rsplit('_',1)[0] not in notes.layers.props:
+                    events=[e for e in events if e['side']<0 or growth_allowed(sym,now)]
+                    f=row['frames'].get('5m') or {}
+                    if growth_allowed(sym,now,early=True) and f.get('advanced') and len(f.get('bb') or [])==2:
+                        events.append(dict(kind='Direnç öncesi birikim',side=1,frame='5m',bar=f['t'],rv=f['rv']))
+                choices.extend((event['rv'],row,event) for event in events)
             except (KeyError,TypeError,ValueError,IndexError):continue
         status['observationScan']=dict(t=now,qualified=len({r['symbol'] for _,r,_ in choices}))
         if now-seen.get('last',0)<600:return
@@ -548,6 +653,7 @@ def run(status):
                    'Mum kapanışı: '+notes.stamp(event['bar']),
                    ui.optional_context(row,now)[:220],
                    'Araştırma bulgusu; tam işlem teyidi yok. Giriş, SL ve TP verilmez.']
+            if event['side']>0 and sym in growth_ready:lines.insert(-1,growth_label(sym))
             name=None
             try:
                 name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
@@ -555,6 +661,7 @@ def run(status):
                 lines.append('Grafik: 5m referans')
             except (ValueError,OSError,KeyError,TypeError,IndexError):name=None
             put(key,'\n'.join(lines),name,priority=2)
+            if event['side']>0 and sym in growth_ready:growth_sent(sym,now)
             seen['last']=seen[sym]=now
             state['observationSeen']={k:v for k,v in seen.items() if now-v<86400}
             save()
@@ -576,6 +683,7 @@ def run(status):
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
+            refresh_growth(rows,now)
             changed=queue_research(rows,d,now)
             # Research notifications are not entry authorisations.
             with radar.scan_lock:
