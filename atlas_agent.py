@@ -15,15 +15,22 @@ def candidates(now):
     if not 0<=now-t<150:return []
     return a.early_band(pool,stamp,now,active)
 
+def research_candidates(now):
+    # Research persists after a coin leaves the early band; entry gating does not.
+    import atlas_cohort
+    current=candidates(now)
+    seen={z['symbol'] for z in current}
+    return current+[z for z in atlas_cohort.active(now) if z['symbol'] not in seen]
+
 def mapped(now):
     import atlas_social,atlas_discovery
     return atlas_social.mapping(atlas_discovery.cache,now)
 
 def profile_target(now):
     names=mapped(now)
-    band=candidates(now)
+    band=research_candidates(now)
     todo=[(z['symbol'],names[z['symbol'][:-5]]) for z in band if z['symbol'][:-5] in names]
-    todo=[(s,c) for s,c in todo if re.fullmatch('[a-z0-9-]{1,100}',c) and now-profiles.get(c,{}).get('checked',0)>=3600]
+    todo=[(s,c) for s,c in todo if re.fullmatch('[a-z0-9-]{1,100}',c) and now-profiles.get(c,{}).get('checked',0)>=3600 and now-attempts.get(('cg',c),0)>=300]
     return min(todo,key=lambda p:attempts.get(('cg',p[1]),0),default=None)
 
 def safeurl(value):
@@ -91,7 +98,7 @@ def worker(status):
     while True:
         now=time.time()
         names=mapped(now)
-        band=candidates(now)
+        band=research_candidates(now)
         eligible=[(z['symbol'],names[z['symbol'][:-5]]) for z in band if z['symbol'][:-5] in names]
         todo=[(s,c) for s,c in eligible if now-attempts.get(('news',c),0)>=300]
         if todo and now>=backoff:
@@ -124,6 +131,7 @@ def context(symbol,now):
 
 def report(row,z,now,context_data,official=(),social=None):
     """Only notify a genuinely researched early-band candidate, not a ticker or a 5m BOS."""
+    if gate_reason(row,z,now,context_data,official):return
     if row.get('symbol')!=z.get('symbol') or not 0<=now-row.get('checked',0)<90 or not 10<=z['day']<=30:return
     if not z.get('liquid'):return
     fs=row.get('frames') or {}
@@ -181,3 +189,28 @@ def report(row,z,now,context_data,official=(),social=None):
     if not official and not news:lines.append('Yükselişin nedeni henüz doğrulanmadı; proje verisi katalizör değildir.')
     lines.append('Araştırma gözlemi · Giriş önerisi değil.')
     return '\n'.join(lines)
+
+def gate_reason(row,z,now,context_data,official=()):
+    """Explicit reasons for the rule-based report. Empty means eligible."""
+    if not 10<=z.get('day',0)<=30:return 'early_band_exited'
+    if not z.get('liquid'):return 'liquidity_or_spread'
+    if not row or row.get('symbol')!=z.get('symbol') or not 0<=now-row.get('checked',0)<90:return 'deep_data_missing_or_stale'
+    fs=row.get('frames') or {}
+    f,h=fs.get('5m') or {},fs.get('15m') or {}
+    x=row.get('micro') or {}
+    if not (0<=now-f.get('t',0)<300 and 0<=now-h.get('t',0)<900):return 'closed_frames_missing_or_stale'
+    def number(v):return isinstance(v,(int,float)) and math.isfinite(v)
+    if not all(number(v) for v in (f.get('rv'),f.get('rsi'),h.get('rsi'),h.get('adx'))):return 'indicators_missing'
+    if not 0<=now-x.get('flowTime',0)<90 or not number(x.get('cvd')):return 'fresh_flow_missing'
+    if x['cvd']<=0:return 'buyer_flow_not_confirmed'
+    if f['rv']<1.5:return 'relative_volume_below_1_5'
+    if 0<=now-x.get('spotTime',0)<90 and number(x.get('spotDelta')) and x['spotDelta']<0:return 'negative_spot_flow'
+    p=context_data.get('profile') or {}
+    cap=(row.get('fundamental') or {}).get('cap') or p.get('cap') or {}
+    if not 0<=now-cap.get('t',0)<3600:cap={}
+    media_context=context_data.get('media') or {}
+    news=media_context.get('items') or []
+    if not (p.get('description') or p.get('categories') or (number(cap.get('market_cap')) and cap['market_cap']>0) or official or news):
+        return 'fundamental_evidence_missing' if context_data.get('id') else 'verified_identity_missing'
+    if not (official or (media_context.get('ok') and 0<=now-media_context.get('t',0)<600)):return 'news_search_not_completed'
+    return ''
