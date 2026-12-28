@@ -108,10 +108,9 @@ def alerts(history,d,rows,now):
         if s in ('XAU_USDT','XAG_USDT'):continue
         import atlas_technical,atlas_validation
         candidate=validated(row,d,now)
-        result=assess(row,d,now)
-        if result and result[2] in atlas_technical.MODELS:
-            result=None
-        if candidate:result=candidate['side'],candidate['level'],candidate['kind']
+        # Legacy altcoin 5m breakout is not a validated trading model.
+        # It can still be examined via research/analysis commands.
+        result=(candidate['side'],candidate['level'],candidate['kind']) if candidate else None
         if result:
             f=row['frames']['5m']
             if candidate:
