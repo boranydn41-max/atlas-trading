@@ -103,10 +103,18 @@ def parse(data):
             first,_,body=raw.partition('\n')
             if first.strip()!='YAYINLA' or not body.strip() or len(body)>1800:continue
             sources=[]
+            refs=[]
             for a in part.get('annotations',[]):
-                if a.get('type')=='url_citation' and safeurl(a.get('url')) and a['url'] not in [s['url'] for s in sources]:
+                if a.get('type')!='url_citation' or not safeurl(a.get('url')):continue
+                idx=next((i for i,v in enumerate(sources) if v['url']==a['url']),None)
+                if idx is None:
+                    if len(sources)>=4:continue
+                    idx=len(sources)
                     sources.append(dict(url=a['url'],title=str(a.get('title') or urlsplit(a['url']).hostname)[:100]))
-            if sources:return dict(body=body.strip(),sources=sources[:4],searches=len(calls))
+                pos=a.get('end_index')
+                if isinstance(pos,int) and len(first)+1<=pos<=len(raw):
+                    refs.append((pos-len(first)-1,idx))
+            if sources:return dict(body=body,sources=sources,refs=refs,searches=len(calls))
     return None
 
 def request(payload):
@@ -181,10 +189,22 @@ def get(symbol,now):
     with lock:r=results.get(symbol)
     return r if r and 0<=now-r['created']<300 else None
 
+def cited_html(result):
+    body=result['body']
+    parts=[]
+    cursor=0
+    for pos,idx in sorted(set(tuple(x) for x in result.get('refs',[]))):
+        if not 0<=cursor<=pos<=len(body) or not 0<=idx<len(result['sources']):continue
+        url=escape(result['sources'][idx]['url'],quote=True)
+        parts.append(escape(body[cursor:pos])+f' <a href="{url}">[{idx+1}]</a>')
+        cursor=pos
+    parts.append(escape(body[cursor:]))
+    return ''.join(parts)
+
 def render(result):
     p=result['payload']
     lines=['🧠 <b>ATLAS · WEB ARAŞTIRMA AJANI</b>',f'<b>{escape(p["symbol"].replace("_","/"))}</b>',
-           '━━━━━━━━━━━━━━━',escape(result['body']),'<b>🔗 Modelin alıntıladığı kaynaklar</b>']
+           '━━━━━━━━━━━━━━━',cited_html(result),'<b>🔗 Modelin alıntıladığı kaynaklar</b>']
     for n,s in enumerate(result['sources'],1):
         lines.append(f'{n}. <a href="{escape(s["url"],quote=True)}">{escape(s["title"])}</a>')
     lines.extend(['Araştırma verisi: '+escape(p['asof']), 'Model yorumu · İşlem emri değil; iddiaları kaynaklarından kontrol et.'])
