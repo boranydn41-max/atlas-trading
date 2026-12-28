@@ -7,7 +7,8 @@ from atlas_core import TF,math
 KEYS='DXY USDT.D BTC.D TOTAL TOTAL2 TOTAL3 SPX NASDAQ VIX US02Y US10Y REAL FED CPI PPI PCE NFP calendar ETF regulation whale exchange_in exchange_out onchain unlock supply project listing geopolitics industrial XAU_OPEN XAG_OPEN news'.split()
 TV={'TVC:DXY':'DXY','TVC:US02Y':'US02Y','TVC:US10Y':'US10Y','SP:SPX':'SPX','NASDAQ:IXIC':'NASDAQ','CBOE:VIX':'VIX',**{'CRYPTOCAP:'+k:k for k in KEYS[1:6]}}
 TV.update({f'{vendor}:{pair}':pair for vendor in ('FX','OANDA','FOREXCOM') for pair in ('EURUSD','GBPUSD')})
-KEYS.extend(('EURUSD','GBPUSD'))
+KEYS.extend(('EURUSD','GBPUSD','BRENT','WTI'))
+TV.update({'TVC:UKOIL':'BRENT','TVC:USOIL':'WTI'})
 def connect(path='atlas.sqlite'):
     db=sqlite3.connect(path,timeout=10)
     db.executescript("""pragma journal_mode=WAL;
@@ -31,7 +32,7 @@ def accept(db,z,now):
     r=float(z['rsi']) if key in ('USDT.D','EURUSD','GBPUSD') and z.get('rsi') is not None else None
     if key in ('EURUSD','GBPUSD') and r is None:raise ValueError()
     if key in ('EURUSD','GBPUSD') and (src not in TV or not 0<=r<=100):raise ValueError()
-    if n not in (*TF,1440) or not math.isfinite(v):raise ValueError()
+    if n not in (1,*TF,1440) or not math.isfinite(v):raise ValueError()
     if src in TV and (t%(n*60) or now-t>120 or v<=0 or (key.endswith('.D') and v>100)):raise ValueError()
     if key=='USDT.D' and (src!='CRYPTOCAP:USDT.D' or not 0<v<=100 or (r is not None and not 0<=r<=100)):raise ValueError()
     if key=='USDT.D' and r is None:

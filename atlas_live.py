@@ -394,6 +394,8 @@ def main():
                     status[name]=err(e)
                 time.sleep(15)
     import atlas_prop,atlas_social,atlas_history
+    import atlas_global
+    spawn(service,'global_news',atlas_global.worker,status)
     spawn(service,'atlas_pump180',atlas_history.worker,status)
     spawn(service,'atlas_prop',atlas_prop.worker,status)
     spawn(service,'atlas_social',atlas_social.worker,status)

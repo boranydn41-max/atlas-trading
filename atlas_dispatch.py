@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /tekrar /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /haber /tekrar /yardim'
 
 
 def urgent_research(card,previous,now):
@@ -36,6 +36,10 @@ def command(m,chat,now):
 
 def answer(cmd,arg,d,now):
     if cmd=='/yardim':return HELP
+    if cmd=='/haber':
+        import atlas_global
+        sources=atlas_global.health.copy()
+        return ui.esc('\n'.join(k+' · '+('erişildi' if 0<=now-z.get('ok',0)<300 else str(z.get('error','eski'))) for k,z in sources.items()) or 'Kaynaklar kontrol ediliyor')
     if cmd=='/tekrar':
         import atlas_history
         return ui.esc(atlas_history.report(arg,now))
@@ -377,10 +381,10 @@ def run(status):
                 if not candles:candles=d.get('GateREST',{}).get(sym+'5',{}).get('candles')
                 put(uid,text,rich=True,priority=0,signal=signal,candles=candles)
                 changed=True
-            for uid,text in official(d,now):
-                put(uid,text,priority=1)
+            import atlas_global
+            atlas_global.drain(put,now)
             for url,text in atlas_tracking.news(stories,now):
-                if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(delist|delisting|will list|trading starts|launches perpetual|unlock|vesting|partnership|collaboration|migration|upgrade)\b',text,re.I):
+                if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(will list|trading starts|launches perpetual)\b',text,re.I) and not atlas_global.identify(text):
                     put('verified-news/gate/'+url.split('/')[-1],text,priority=1)
                 notes.updates.append((now,text))
             for ident,label,row,card in atlas_tracking.events(watch,d,rows,now):
