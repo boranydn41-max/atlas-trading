@@ -441,6 +441,15 @@ def run(status):
             if item.get('signal'):
                 import atlas_visual
                 result=atlas_visual.deliver(tg.api,token,chat,item['text'],item['signal'],item.get('candles'))
+            elif file and key.startswith('research/'):
+                # Research text is the primary notification. Never retry it because media failed.
+                result=tg.api(token,'sendMessage',chat_id=chat,text=item['text'],disable_notification=False)
+                try:
+                    tg.api(token,'sendPhoto',chat_id=chat,caption='Atlas · araştırma grafiği',
+                           photo=file.read_bytes(),disable_notification=True,
+                           reply_parameters={'message_id':result['message_id']})
+                except Exception:
+                    result=dict(result,atlas_chart_failed=True)
             elif file:result=tg.api(token,'sendPhoto',chat_id=chat,caption=item['text'],photo=file.read_bytes())
             else:result=tg.api(token,'sendMessage',chat_id=chat,text=item['text'],**({'parse_mode':'HTML','link_preview_options':{'is_disabled':True}} if item.get('rich') else {}))
         except tg.BotError as exc:
@@ -465,6 +474,7 @@ def run(status):
             state['sent']={k:t for k,t in state['sent'].items() if now-t<86400}
             state['sent'][key]=now
             status['lastDelivery']=dict(t=now,key=key,message_id=mid)
+            if result.get('atlas_chart_failed'):status['chartDeliveryFailed']=key
             if item.get('proof'):status['lastDelivery']['proof']=item['proof']
             state['receipts']=(state.get('receipts',[])+[status['lastDelivery']])[-300:]
             status['telegram']='aktif'
@@ -636,7 +646,8 @@ def run(status):
             if not 0<=now-row.get('checked',0)<90:continue
             valid=[s for s in row['setups'] if 0<=now-s.get('at',0)<90]
             if not valid:continue
-            valid=[s for s in valid if s['side']<0 or sym.rsplit('_',1)[0] in notes.layers.props or growth_allowed(sym,now,early=s['kind']=='EARLY PUMP')]
+            # Unvalidated technical observations remain on demand, not short entry notifications.
+            valid=[s for s in valid if s['side']>0 and (sym.rsplit('_',1)[0] in notes.layers.props or growth_allowed(sym,now,early=s['kind']=='EARLY PUMP'))]
             if not valid:continue
             setup=next((s for s in valid if s['kind']=='Haber İvmesi'),valid[0])
             if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
