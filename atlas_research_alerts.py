@@ -89,7 +89,7 @@ def pump_milestones(pool,stamp,now,active,history):
     return sorted(candidates,reverse=True)
 
 
-def early_band(pool,stamp,now,active):
+def early_band(pool,stamp,now,active,minimum=10,maximum=30):
     """Every fresh verified perpetual in the +10..30% band, regardless of entry eligibility."""
     if not 0<=now-stamp<=45 or not active:return []
     out=[]
@@ -99,7 +99,7 @@ def early_band(pool,stamp,now,active):
         try:day,price,volume,spread,move,growth=(float(x[k]) for k in ('day','last','volume','spread','move','growth'))
         except (KeyError,TypeError,ValueError):continue
         if not all(map(math.isfinite,(day,price,volume,spread,move,growth))):continue
-        if not (10<=day<=30 and price>0 and volume>0 and spread>=0):continue
+        if not (minimum<=day<=maximum and price>0 and volume>0 and spread>=0):continue
         b=x.get('burst') or {}
         try:
             burst=bool(0<=now-float(b.get('time',0))<30 and float(b.get('move',0))>=.6 and float(b.get('cvd',0))>0 and int(b.get('samples',0))>=20)
