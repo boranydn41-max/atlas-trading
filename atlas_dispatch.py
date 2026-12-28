@@ -191,8 +191,10 @@ def research_brief(row,d,now):
     social=(row.get('fundamental') or {}).get('attention') or {}
     samples=[k+' '+str(v.get('current',0))+'/'+str(v.get('previous',0))+' özgün örnek' for k,v in social.items() if 0<=now-v.get('t',0)<900]
     lines.append('Sosyal: '+(' · '.join(samples) if samples else 'güncel X/Reddit örneği yok'))
-    news=cat.context(row['symbol'],now)
-    lines.append('Katalizör: '+news[0]['source']+' · '+news[0]['kind']+' · '+news[0]['url'] if news else 'Yeni katalizör doğrulanmadı.')
+    import atlas_discovery
+    news=cat.context(row['symbol'],now)+atlas_discovery.candidate_news(row['symbol'],now)
+    news=sorted({z['url']:z for z in news}.values(),key=lambda z:z['published'],reverse=True)
+    lines.append('Katalizör: '+news[0]['source']+' · '+news[0].get('kind',news[0].get('title',''))+' · '+news[0]['url'] if news else 'Erişilen kaynaklarda yeni katalizör eşleşmedi.')
     lines.append(ui.economic(d or {},now))
     return '\n'.join(lines)
 
@@ -773,7 +775,9 @@ def run(status):
                     for z,level in events[:3]:
                         symbol=z['symbol']
                         key=f'research/early-band/{symbol}/{level}/{int(pump_stamp)}'
-                        text=research_alerts.early_text(z,pump_stamp,atlas_catalyst.context(symbol,now),
+                        news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
+                        news=sorted({n['url']:n for n in news}.values(),key=lambda n:n['published'],reverse=True)
+                        text=research_alerts.early_text(z,pump_stamp,news,
                             atlas_social.context(symbol,now),caps.get(symbol[:-5]))
                         put(key,text,rich=True,priority=1)
                         if key in state['pending'] or key in state['sent']:
@@ -785,6 +789,35 @@ def run(status):
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
+            # One meaningful evidence update after a delivered early event, not a routine digest.
+            followups=state.setdefault('earlyEvidenceSent',{})
+            for row in radar.rank(rows,now):
+                symbol=row['symbol']
+                old=state.get('earlyBandAlerts',{}).get(symbol,{})
+                if not old or not 0<=now-old['t']<1800:continue
+                if followups.get(symbol)==old['t'] or not 0<=now-row.get('checked',0)<90:continue
+                x=row.get('micro') or {}
+                f=(row.get('frames') or {}).get('5m') or {}
+                import atlas_catalyst,atlas_discovery
+                news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
+                current_flow=0<=now-x.get('flowTime',0)<90 and 0<=now-x.get('spotTime',0)<90
+                current_frame=0<=now-f.get('t',0)<300
+                current_oi=0<=now-x.get('oiTime',0)<610 and isinstance(x.get('oi'),(int,float))
+                if not current_frame or not isinstance(f.get('rv'),(int,float)):continue
+                if not (news or (current_flow and current_oi and f['rv']>=1.5 and (x.get('cvd') or 0)>0 and (x.get('spotDelta') or 0)>0)):continue
+                from html import escape
+                def measured(v):return f'{v:.5g}' if isinstance(v,(int,float)) else '—'
+                text='🔬 <b>ATLAS · ERKEN ARAŞTIRMA GÜNCELLEMESİ</b>\n<b>'+escape(symbol.replace('_','/'))+'</b>\n'
+                text+='5m göreli hacim '+measured(f['rv'])+'× · RSI '+measured(f.get('rsi'))+' · ADX '+measured(f.get('adx'))+'\n'
+                text+='CVD '+measured(x.get('cvd') if current_flow else None)+' · Spot akış '+measured(x.get('spotDelta') if current_flow else None)+' · OI değişim oranı '+measured(x.get('oi') if current_oi else None)+'\n'
+                text+=escape(research_brief(row,d,now))+'\nGüncel araştırma; giriş veya işlem önerisi değildir.'
+                key=f'research/early-evidence/{symbol}/{int(old["t"])}'
+                put(key,text,rich=True,priority=1)
+                if key in state['pending'] or key in state['sent']:followups[symbol]=old['t']
+                state['earlyEvidenceSent']={k:t for k,t in followups.items() if now-t<86400}
+                save()
+                break
+
             if rows and 'recovery/diagnostic-43-1' not in state['sent'] and 'recovery/diagnostic-43-1' not in state['pending'] and 'recovery/diagnostic-43-1' not in state.get('failed',{}):
                 put('recovery/diagnostic-43-1','ATLAS · TEK SEFERLİK SİSTEM TESTİ\nOtomatik planlayıcı ve Telegram teslimat yolu testi.\nGüncel derin aday: '+str(len(radar.rank(rows,now)))+' · Geniş radar: '+str(radar.latest.get('count',0))+'\nBu bir piyasa fırsatı veya işlem sinyali değildir.',priority=0)
             refresh_growth(rows,now)
