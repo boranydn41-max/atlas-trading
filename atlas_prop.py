@@ -87,6 +87,13 @@ def worker(status):
             d=json.loads(Path('runtime/atlas.json').read_bytes())
             now=time.time()
             if not 0<=now-d['utc']<20:continue
+            import atlas_major
+            fx={}
+            for pair in ('EURUSD','GBPUSD'):
+                rows=db.execute("select t,value,rsi,source from feed where key=? and n=15 and verified=1 and received<=? and t<=? order by t desc limit 22",(pair,now,now)).fetchall()
+                frame=atlas_major.fx_close_frame(rows,now)
+                if frame:fx[pair]=frame
+            status['majorFX']=fx
             p=profile(d,db,now)
             storage.atomic('runtime/prop2000.json',p)
             status['prop2000']=dict(t=now,text=summary(p))
