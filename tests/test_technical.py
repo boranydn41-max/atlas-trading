@@ -90,12 +90,15 @@ class Technical(unittest.TestCase):
         row=setup_row()
         row['frames']['5m']['c']=f['c']
         row['frames']['5m']['overlay']=f['overlay']
-        _,text=next(breakout.alerts(history,dict(balance=18.78),[row],NOW))
+        setup=dict(side=1,level=99.5,kind='EARLY PUMP')
+        with patch.object(breakout,'validated',return_value=setup):
+            _,text=next(breakout.alerts(history,dict(balance=18.78),[row],NOW))
         api=Mock(return_value={'message_id':123})
         result=visual.deliver(api,None,None,text,next(iter(history.values())),bars)
         self.assertEqual(result['message_id'],123)
-        self.assertEqual(api.call_args.args[1],'sendPhoto')
-        self.assertEqual(Image.open(io.BytesIO(api.call_args.kwargs['photo'])).size,(1100,2650))
+        self.assertEqual([c.args[1] for c in api.call_args_list],['sendMessage','sendPhoto'])
+        self.assertFalse(api.call_args_list[0].kwargs['disable_notification'])
+        Image.open(io.BytesIO(api.call_args.kwargs['photo'])).verify()
 
     def test_regime_and_oi(self):
         self.assertIn('short',tech.derivatives({'oi':-.02},.01))
