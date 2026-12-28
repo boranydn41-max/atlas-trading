@@ -253,7 +253,7 @@ def run(status):
             day=x.get('futureDay',x.get('day'))
             for kind in order:
                 card=cards.get(kind)
-                if not card:continue
+                if not card or not ui.st.eligible(card) or card.get('risks'):continue
                 repeated=history180.get('count',0)>=2
                 minimum=(50 if repeated else 55) if kind==ui.st.PUMP else (55 if repeated else 60) if kind==ui.st.EARLY else 65 if kind in (ui.st.FADE,ui.st.SHORT) else 60
                 if card.get('score',0)<minimum:continue
@@ -274,8 +274,8 @@ def run(status):
             symbol=row['symbol']
             key='research/'+symbol+'/'+kind.replace(' ','_')+'/'+str(row['bar'])+'/'+str(score)
             text=ui.message(row,card,d,now)
-            if day is not None:text+='\\n'+ui.esc(f'24 saatlik değişim: {day:+.2f}%')
-            text+='\\n\\n'+ui.bold('ℹ️ ARAŞTIRMA BİLDİRİMİ')+'\\n'+ui.esc('Bu kart emir değildir. Giriş/SL/TP yalnızca ayrı teyitli PAPER kırılım kartında yayımlanır.')
+            if day is not None:text+='\n'+ui.esc(f'24 saatlik değişim: {day:+.2f}%')
+            text+='\n\n'+ui.bold('ℹ️ ARAŞTIRMA BİLDİRİMİ')+'\n'+ui.esc('Bu kart emir değildir. Giriş/SL/TP yalnızca ayrı teyitli PAPER kırılım kartında yayımlanır.')
             put(key,text,rich=True,priority=2)
             try:
                 import hashlib
