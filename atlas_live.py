@@ -400,6 +400,8 @@ def main():
     spawn(service,'atlas_pump180',atlas_history.worker,status)
     spawn(service,'atlas_prop',atlas_prop.worker,status)
     spawn(service,'atlas_social',atlas_social.worker,status)
+    import atlas_agent
+    spawn(service,'atlas_agent',atlas_agent.worker,status)
     spawn(service,'atlas_analysis',atlas_analysis.serve)
     spawn(service,'atlas_dominance',atlas_watch.display_only)
     import atlas_flow
