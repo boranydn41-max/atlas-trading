@@ -39,6 +39,48 @@ def research_candidate(row,card,now):
     return all(k in p for k in ('pozitif CVD','spot alım','hacim anomalisi')) and any(k in p for k in ('birikim','daralan bant','yukarı yapı','kırılım','OI artışı'))
 
 
+def observed_technical(row,now):
+    """Closed-bar evidence only; no plan, no order, no claimed win rate."""
+    import math
+    if not ui.st.future(row) or row.get('quality')=='STALE':return []
+    if not 0<=now-row.get('checked',0)<120:return []
+    x=row.get('micro') or {}
+    if x.get('volume',0)<1e6 or x.get('spread',999)>12 or x.get('depth',0)<3000:return []
+    if x.get('repeatRatio',0)>.75:return []
+    result=[]
+    for k,period in (('5m',300),('15m',900),('1h',3600)):
+        f=(row.get('frames') or {}).get(k) or {}
+        a=f.get('advanced') or {}
+        if not a or not 0<=now-f.get('t',0)<period:continue
+        bb=f.get('bb') or []
+        macd=f.get('macd') or []
+        price=f.get('c')
+        rv=f.get('rv')
+        rsi=f.get('rsi')
+        prior=a.get('priorRSI')
+        delta=a.get('histDelta')
+        if len(bb)!=2 or len(macd)<3:continue
+        if not all(isinstance(v,(float,int)) and math.isfinite(v) for v in (price,rv,rsi,prior,delta,*bb,macd[2])):continue
+        if not 1.5<=rv<=15 or not price>0 or not 0<bb[0]<bb[1]:continue
+        for side in (1,-1):
+            outside=price>bb[1] if side>0 else price<bb[0]
+            impulse=side*delta>0 and side*(rsi-prior)>0
+            div=any(v[1]==side and v[2]=='normal' for v in a.get('divergence',[]) if len(v)>=3)
+            turn=(prior<30<=rsi if side>0 else prior>70>=rsi)
+            kind=None
+            if a.get('squeeze') and a.get('expanding') and outside and impulse:
+                kind='Bollinger sıkışması açılıyor'
+            elif div and impulse and (f.get('choch')==side or a.get('fake')==side):
+                kind='RSI/MACD uyumsuzluğu ve yapı dönüşü'
+            elif turn and impulse and rv>=2:
+                kind='RSI uç bölgeden dönüş'
+            elif f.get('bos')==side and impulse and rv>=2 and side*macd[2]>0:
+                kind='Hacimli momentum ve yapı değişimi'
+            if kind:
+                result.append(dict(kind=kind,side=side,frame=k,bar=f['t'],rv=rv))
+    return result
+
+
 def report_due(now,slot):
     return int(now//300)!=slot
 
@@ -221,6 +263,10 @@ def run(status):
                         'İncelenen güncel aday: '+str(diag.get('rows',0)),
                         'Araştırma filtresini geçen: '+str(diag.get('qualified',0)),
                         'Teknik kurulumlu aday: '+str(diag.get('technical',0)),
+                        'Geniş radar piyasa sayısı: '+str(radar.latest.get('count',0)),
+                        'Önemli teknik gözlem: '+str(status.get('observationScan',{}).get('qualified',0)),
+                        'Son gözlem turu: '+(notes.stamp(status['observationScan']['t']) if status.get('observationScan',{}).get('t') else 'henüz yok'),
+                        'Başlıca filtre engelleri: '+str(diag.get('reasons','henüz yok')),
                         'Kuyrukta otomatik: '+str(pending),
                         'Son otomatik teslim: '+(notes.stamp(latest['t'])+' · '+latest['key'] if latest else 'kayıt yok'),
                         '24 saatte kayıtlı otomatik hata: '+str(failed),
@@ -369,10 +415,22 @@ def run(status):
         bonuses={ui.st.PUMP:25,ui.st.EARLY:18,ui.st.MOMENTUM:12,ui.st.LONG:10,ui.st.FADE:5,ui.st.SHORT:4}
         severe=('manipülasyon riski','likidite/spread','likidite veya spread','wash trading','tekrarlanan boyutlar')
         ranked=radar.rank(rows,now)
+        from collections import Counter
+        reasons=Counter()
         for row in ranked:
-            if not row.get('symbol','').endswith('_USDT') or not ui.st.future(row):continue
+            if not row.get('symbol','').endswith('_USDT') or not ui.st.future(row):
+                reasons['vadeli kontrat teyitsiz']+=1
+                continue
             try:cards=ui.st.evaluate(row,now)
-            except (ValueError,KeyError,TypeError,AttributeError,IndexError):continue
+            except (ValueError,KeyError,TypeError,AttributeError,IndexError):
+                reasons['değerlendirme hatası']+=1
+                continue
+            if not cards:
+                reasons['güncel strateji verisi yok']+=1
+                continue
+            best=max(cards.values(),key=lambda z:z['score'])
+            if not any(research_candidate(row,z,now) for z in cards.values()):
+                reasons[(best.get('risks') or best.get('need') or ['puan/kanıt eşiği'])[0]]+=1
             history180=row.get('history180') or {}
             x=row.get('micro') or {}
             day=x.get('futureDay',x.get('day'))
@@ -390,7 +448,7 @@ def run(status):
                 if day is not None and 10<=day<=30:bonus+=8
                 choices.append((card['score']+bonus,card['score'],row['checked'],row,card,kind,day,history180))
                 break
-        status['researchScan']=dict(t=now,rows=len(ranked),qualified=len(choices),technical=sum(bool(r.get('setups')) for r in ranked))
+        status['researchScan']=dict(t=now,rows=len(ranked),qualified=len(choices),technical=sum(bool(r.get('setups')) for r in ranked),reasons=' · '.join(f'{k}: {v}' for k,v in reasons.most_common(4)) or 'yok')
         choices.sort(key=lambda item:(-item[0],-item[1],-item[2]))
         for _,score,_,row,card,kind,day,history180 in choices:
             ident=kind+'/'+row['symbol']
@@ -456,6 +514,52 @@ def run(status):
             put(key,text,name,priority=2)
             return
 
+    def observation_alert(rows,d,now):
+        from collections import Counter
+        import hashlib
+        seen=state.setdefault('observationSeen',{})
+        choices=[]
+        for row in radar.rank(rows,now):
+            try:
+                choices.extend((event['rv'],row,event) for event in observed_technical(row,now))
+            except (KeyError,TypeError,ValueError,IndexError):continue
+        status['observationScan']=dict(t=now,qualified=len({r['symbol'] for _,r,_ in choices}))
+        if now-seen.get('last',0)<600:return
+        for _,row,event in sorted(choices,key=lambda x:x[0],reverse=True):
+            sym=row['symbol']
+            if now-seen.get(sym,0)<3600 or now-state.get('technicalSeen',{}).get(sym,0)<300:continue
+            if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
+            key=f"research/observed/{sym}/{event['frame']}/{event['bar']}/{event['side']}"
+            if key in state['sent'] or key in state['pending'] or key in state.get('failed',{}):continue
+            f=row['frames'][event['frame']]
+            a=f['advanced']
+            x=row['micro']
+            def flow(k,t,age):
+                v=x.get(k)
+                return f'{v:+.4g}' if isinstance(v,(int,float)) and 0<=now-x.get(t,0)<age else 'güncel veri yok'
+            lines=['🔎 ATLAS · ÖNEMLİ TEKNİK BULGU',
+                   sym.replace('_','/')+' · '+event['frame']+' · '+event['kind'],
+                   'Yukarı yönlü gözlem' if event['side']>0 else 'Aşağı yönlü gözlem',
+                   f"Fiyat {f['c']:.7g} · Hacim {f['rv']:.2f}× · RSI {f['rsi']:.1f} · ADX {f['adx']:.1f}",
+                   f"Bollinger {f['bb'][0]:.7g}–{f['bb'][1]:.7g} · MACD Δ {a['histDelta']:+.4g}",
+                   'CVD '+flow('cvd','flowTime',90)+' · Spot '+flow('spotDelta','spotTime',90),
+                   'OI '+flow('oi','oiTime',610)+' (oran)',
+                   f"Destek {f['support']:.7g} · Direnç {f['resistance']:.7g}",
+                   'Mum kapanışı: '+notes.stamp(event['bar']),
+                   ui.optional_context(row,now)[:220],
+                   'Araştırma bulgusu; tam işlem teyidi yok. Giriş, SL ve TP verilmez.']
+            name=None
+            try:
+                name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
+                (Path('runtime')/name).write_bytes(research.png(dict(row,sl=None,zone=None)))
+                lines.append('Grafik: 5m referans')
+            except (ValueError,OSError,KeyError,TypeError,IndexError):name=None
+            put(key,'\n'.join(lines),name,priority=2)
+            seen['last']=seen[sym]=now
+            state['observationSeen']={k:v for k,v in seen.items() if now-v<86400}
+            save()
+            return
+
     def schedule():
         nonlocal last,last_wide
         time.sleep(2)
@@ -510,6 +614,7 @@ def run(status):
                 put(uid,text,rich=True,priority=0,signal=signal,candles=candles)
                 changed=True
             technical_alert(rows,d,now)
+            observation_alert(rows,d,now)
             for url,text in atlas_tracking.news(stories,now):
                 if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(will list|trading starts|launches perpetual)\b',text,re.I) and not atlas_global.identify(text):
                     put('verified-news/gate/'+url.split('/')[-1],text,priority=1)
