@@ -1,3 +1,4 @@
+import atlas_horizons as horizons
 """Public Gate v4 snapshots. No account API."""
 import json, math, re, statistics, time, urllib.request, urllib.parse
 from urllib.error import HTTPError
@@ -30,9 +31,11 @@ def get(path,**kw):
             with scan_lock:
                 traffic['bytes']+=len(raw)
                 traffic['requests']+=1
+                traffic['lastSuccess']=time.time()
             return json.loads(raw)
-    except HTTPError as e:
-        if e.code==429:
+    except (HTTPError,OSError,ValueError) as e:
+        with scan_lock:traffic['errors']=traffic.get('errors',0)+1
+        if getattr(e,'code',None)==429:
             pause=time.monotonic()+max(60,int(e.headers.get('Retry-After') or 60))
         raise
 
@@ -176,11 +179,13 @@ def detail(s,row):
     params={'contract':s} if side==F else {'currency_pair':s}
     chart=[]
     minutes=[]
+    days=[]
     snapshot=time.time()
     def series(n,base=side,args=params):
         end=int(snapshot-3)//(60*n)*(60*n)
         data,buf=closed_bars(base,s,n,end)
         if n==5 and base==side:chart.extend(buf)
+        if n==1440 and base==side:days[:]=buf
         if n==1 and base==side:minutes[:]=buf
         return data
     fs=series(5)
@@ -304,7 +309,8 @@ def detail(s,row):
         try:
             stamp=time.time()
             result['setups']=atlas_technical.evaluate(result,stamp,atlas_global.active.get(s))
-            atlas_validation.jobs.put_nowait((s,stamp,minutes,result['setups']))
+            result['horizons']=horizons.scan(multi,minutes,days,x,m,stamp) if strategy.future(result) else {}
+            atlas_validation.jobs.put_nowait((s,stamp,minutes,result['setups'],result['horizons'],x))
         except queue.Full:result['validation']='queue full'
         except (KeyError,IndexError,TypeError,ValueError,ArithmeticError) as exc:
             result['technicalError']=type(exc).__name__
@@ -371,6 +377,7 @@ def wide(status,err):
 
 
 def run(status,err):
+    budget=horizons.Budget()
     global latest
     seen,cache,series={},{},{}
     log=Path('runtime/deep_times.json')
@@ -446,6 +453,8 @@ def run(status,err):
             repeats={s for s in atlas_history.watch if s in pool and 'future' in pool[s] and atlas_history.context(s,start)}
             def research_rank(s):
                 score=strategy.pump_priority(priority_row(s))
+                future=pool[s]['future']
+                if 10<=future['day']<=30 and future['growth']>=.005 and future['spread']<=12:score+=5
                 if s in repeats:
                     score+=3+atlas_history.similarity(atlas_history.context(s,start))
                 if any(z.get('rising') for z in atlas_social.context(s,start).values()):score+=1
@@ -463,7 +472,7 @@ def run(status,err):
             # Reserve early slots for repeat observations before cold rotation.
             rechecks=[s for s in due if start-seen.get(s,0)>=90 and start-seen.get(s,0)<=600]
             status['priorityRechecks']=len(rechecks)
-            targets=list(dict.fromkeys(rechecks[:2]+news[:2]+pump[:2]+cold[:2]+rechecks[2:4]+news[2:3]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
+            targets=list(dict.fromkeys(cold[:1]+rechecks[:2]+news[:2]+pump[:2]+cold[1:2]+rechecks[2:4]+news[2:3]+pump[2:3]+targets[:2]+early[:1]+hot[:5]+due[:3]+focus+targets[2:]+due[3:]))
             hot=set(hot+pump[:3])
             targets=[s for s in targets if s in hot or start-seen.get(s,0)>=
                      (300 if layers.deep_times.get(s,{}).get('error') in ('history','gap','stale') else 15)]
@@ -478,9 +487,10 @@ def run(status,err):
                     cache[sym]=dict(item,quality='STALE',cards={},state=WAIT)
             series={s:v for s,v in series.items() if s in cache}
             jobs={}
+            capacity=budget.sample(status)
             queue=iter(targets)
             while True:
-                while len(jobs)<3 and time.time()-start<22:
+                while len(jobs)<capacity and time.time()-start<22:
                     s=next(queue,None)
                     if s is None:break
                     jobs[workers.submit(detail_retry,s,pool[s])]=s
@@ -545,12 +555,13 @@ def run(status,err):
             for symbol in pool:first_seen.setdefault(symbol,start)
             waits={s:max(0,time.time()-(layers.deep_times.get(s,{}).get('success') or first_seen[s])) for s in pool}
             storage.atomic('runtime/deep_pending.json',dict(utc=time.time(),pending=sorted(pool.keys()-successful,key=waits.get,reverse=True)))
-            status['deepStats']=dict(unique=len(successful),elapsed=int(time.time()-started),oldest=max(waits,key=waits.get),maxWait=int(max(waits.values())),pending=len(pool.keys()-successful))
+            status['restHealth']=dict(traffic)
+            status['deepStats']=dict(perMinute=round(total*60/max(1,time.time()-started),2),unique=len(successful),elapsed=int(time.time()-started),oldest=max(waits,key=waits.get),maxWait=int(max(waits.values())),pending=len(pool.keys()-successful))
             with scan_lock:
                 status['coverage']=dict(status['coverage'],deep=deep,deepTotal=total,full=full,attempts=attempts,deepUtc=time.time())
             status['radar']=str(status['coverage'])
         except Exception as e:status['radar']=str(e) if type(e)==ConnectionError else err(e)
-        time.sleep(max(2,25-time.time()+start))
+        time.sleep(max(2,25+10*budget.level-time.time()+start))
 
 def monitor(status,err):
     while True:
