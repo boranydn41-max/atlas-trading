@@ -92,3 +92,36 @@ X/Reddit'in tamamına erişim, her pump'ın tespiti ve strateji getirisi garanti
 
 Telegram /ajan ile mod, son sonuç/hata, araştırma kapsamı ve istek sayısı kontrol edilir.
 Web araştırma raporu ile kurallı rapor farklı başlık taşır. Gerçek emir gönderilmez.
+
+
+## Atlas 5.2 — Gemini sohbeti
+
+Gemini Hydrogen ile doğal dilde Türkçe Telegram sohbeti ve doğrulanmış
+piyasa gözlemlerine model yorumu eklendi. Ayrı worker kullanır; mevcut
+piyasa taraması, PAPER kayıtları ve /analiz komutları korunur.
+
+Northflank Runtime secrets:
+- GEMINI_API_KEY: Google AI Studio'da oluşturulmuş anahtar.
+- ATLAS_GEMINI_ENABLED=1: kullanıcı açıkça etkinleştirmedikçe çağrı yoktur.
+- ATLAS_GEMINI_DAILY_REQUESTS=20: varsayılan kayan 24 saat istek sınırı.
+- ATLAS_GEMINI_AUTO=1: mevcut nitelikli erken araştırma raporlarına Gemini
+  yorumu ekler (varsayılan; en fazla 8 otomatik istek/gün ve toplam sınırın
+  yarısı). 0 yalnızca sohbeti bırakır.
+
+Ücretsiz Google AI Studio projesi kullanın, faturalandırmayı etkinleştirmeyin.
+Ücretsiz katmanda Google Search grounding yoktur; bu entegrasyon onu çağırmaz.
+Model Atlas'ın mevcut kamuya açık Gate, CoinGecko ve haber araştırması
+verilerini yorumlar; yeni web araması yaptığını iddia etmez. Sınırlı ücretsiz
+kota, hizmet erişimi, kaynak gecikmeleri ve model kalitesi canlıda doğrulanmalıdır.
+Google ücretsiz API kullanımında içerikleri ürün geliştirmede kullanabilir.
+Telegram'a kişisel, finansal hesap veya gizli anahtar bilgisi yazmayın.
+Sadece yetkili özel sohbetin doğal dil mesajları modele gönderilir. Son 8
+konuşma mesajı (en çok 4 soru-cevap) runtime dosyasında tutulur; takip
+sorularında önceki iki varlık hatırlanır. /sohbettemizle yerel hafızayı siler,
+sağlayıcı kayıtlarını silmez.
+
+Örnek: BANK ve MAGMA neden hareket ediyor? Sonrasında: Peki 15 dakikalık
+yapı nasıl? /ajan komutu Gemini modunu, hatayı ve istek sayısını gösterir.
+Model hatası ya da kota durumunda tarama sürer; otomatik raporlar mevcut
+kanıt temelli kurallara geri döner. Model emir göndermez. Başarılı yazılım
+testleri, canlı sağlayıcı erişimi veya piyasa performansı kanıtı değildir.
