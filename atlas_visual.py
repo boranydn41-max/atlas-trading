@@ -37,7 +37,7 @@ def caption(a,news=None):
     facts=a.get('facts') or {}
     frame=a.get('frame') or {}
     lines.extend(['━━━━━━━━━━━━━━━',
-                  '<b>📊 Teknik kanıt</b>',
+                  f"<b>📊 Teknik kanıt · {a.get('periodMinutes',5)}m</b>",
                   f"RSI {num(frame.get('rsi'),'.1f')} · Göreli hacim {num(a.get('rv'),'.2f')}×",
                   f"CVD {num(facts.get('cvd'))} · OI {num(facts.get('oi'))} · Spot akış {num(facts.get('spotDelta'))}",
                   f"Destek {num(frame.get('support'))} · Direnç {num(frame.get('resistance'))}",
@@ -114,7 +114,8 @@ def picture(a,rows):
     for t,o,h,l,c,v in rows:
         if not all(math.isfinite(z) for z in (t,o,h,l,c,v)) or not 0<l<=min(o,c)<=max(o,c)<=h or v<0:
             raise ValueError('invalid bar')
-    return research.png(dict(symbol=a['symbol'],contract=True,frames={'5m':f},chart=rows,signal=dict(
+    label=str(a.get('periodMinutes',5))+'m'
+    return research.png(dict(symbol=a['symbol'],contract=True,interval=label,frames={label:f},chart=rows,signal=dict(
         kind=a['kind'],direction='LONG' if a['side']==1 else 'SHORT',profile=a.get('profile','crypto'),
         level=a['level'],**a['plan'])))
 
