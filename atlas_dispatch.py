@@ -188,9 +188,9 @@ def research_brief(row,d,now):
     lines.append('💰 MC $'+fmt(cap.get('market_cap'))+' · FDV $'+fmt(cap.get('fully_diluted_valuation'))+' · Arz '+fmt(cap.get('circulating_supply'))+'/'+fmt(cap.get('max_supply')))
     lines.append('Unlock takvimi teyitsiz.')
     if cat.attention(row['symbol'],now):lines.append('CoinGecko arama trendinde (sosyal duygu değil).')
-    social=(row.get('fundamental') or {}).get('attention') or {}
-    samples=[k+' '+str(v.get('current',0))+'/'+str(v.get('previous',0))+' özgün örnek' for k,v in social.items() if 0<=now-v.get('t',0)<900]
-    lines.append('Sosyal: '+(' · '.join(samples) if samples else 'güncel X/Reddit örneği yok'))
+    import atlas_agent,atlas_social_identity,atlas_social
+    profile=atlas_agent.context(row['symbol'],now).get('profile',{})
+    lines.extend(atlas_social_identity.lines(row['symbol'],profile,atlas_social.context(row['symbol'],now)))
     import atlas_discovery
     news=cat.context(row['symbol'],now)+atlas_discovery.candidate_news(row['symbol'],now)
     news=sorted({z['url']:z for z in news}.values(),key=lambda z:z['published'],reverse=True)
