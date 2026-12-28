@@ -28,7 +28,7 @@ def sampled(points,n,now):
         if ts is None:break
         series.append(points[ts])
         end-=period
-    return dict(count=len(series),rsi14=None,signal=False)
+    return dict(count=len(series),rsi14=rsi14(series[::-1]),signal=False)
 
 def fetch(url):
     headers={'Accept':'application/json'}
@@ -89,7 +89,7 @@ def display_only():
                         if end-x['oldest']>min(300,step) or x['checked']>end:break
                         series.append(x[key])
                         end-=step
-                    out[key][INTERVAL[n]]=dict(observations=len(series),rsi14=None)
+                    out[key][INTERVAL[n]]=dict(observations=len(series),rsi14=rsi14(series[::-1]))
             result=dict(source=raw['source'],asOf=raw['checked'],oldest=raw['oldest'],
                         totalUSD=raw['total'],usdtUSD=raw['usdtPct']*raw['total']/100,
                         usdtPct=raw['usdtPct'],btcPct=raw['btcPct'],indicative=out,

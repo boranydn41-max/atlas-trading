@@ -27,7 +27,8 @@ def profile(d,db,now):
     dx=d.get('TradingView',{}).get('DXY')
     macro['DXY']=dx if dx and 0<=now-dx[0]<900 else None
     events=[z for z in d.get('news',[]) if z[1] in ('FED','ECB') and z[5] and 0<=now-z[0]<=21600]
-    out=dict(utc=now,usd=EQUITY,rulesVerified=False,sessionUTC=sessions,calendar=calendar,macro=macro,
+    balance=d.get('status',{}).get('propBalance',EQUITY)
+    out=dict(utc=now,usd=balance,rulesVerified=False,sessionUTC=sessions,calendar=calendar,macro=macro,
              events=events,markets={})
     for a in ASSETS:
         fx=a.endswith('USD')
@@ -58,14 +59,14 @@ def profile(d,db,now):
             q=d.get('GateWS',{}).get(sym,{})
             m=d.get('GateContracts',{}).get(sym,{})
             if not q.get('fresh') or not 0<=now-m.get('checked',0)<120:continue
-            projection=atlas_scenario.scenario(sym,'PROP',side,f,q,m,dict(balance=EQUITY),now)
+            projection=atlas_scenario.scenario(sym,'PROP',side,f,q,m,dict(balance=balance),now)
             if projection:row['gateOnlyScenario']=projection
             else:row['reasons'].append('Gate risk kontrolünden geçmedi')
         except (ValueError,KeyError,TypeError,ArithmeticError) as e:row['error']=type(e).__name__
     return out
 
 def summary(p):
-    lines=['PROP · 2000 USD · firma uygunluğu doğrulanmadı','Seans (UTC) '+', '.join(p['sessionUTC'])]
+    lines=[f"PROP PAPER · {p['usd']:.2f} USD · firma uygunluğu doğrulanmadı",'Seans (UTC) '+', '.join(p['sessionUTC'])]
     for a,row in p['markets'].items():
         lines.append(f"{a} · {row['source']} · {row['status']} · {row.get('price','—')} · BOS {row.get('bos','—')} · hedef {row.get('target','—')}x")
         if len(row['reasons'])>1:lines.append(' · '.join(row['reasons'][1:]))

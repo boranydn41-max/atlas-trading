@@ -39,7 +39,7 @@ def macro(d,now):
     lines=[]
     if 0<=now-g.get('t',0)<=900:
         rsi=g.get('rsi',{}).get('5m',{}).get('USDT')
-        lines.append(f"BTC %{g['BTC']:.2f}, USDT %{g['USDT']:.2f} · USDT RSI14 5m {num(rsi)} · {int(now-g['t'])} sn önce")
+        lines.append(f"CoinGecko · BTC %{g['BTC']:.2f}, USDT %{g['USDT']:.2f} · USDT RSI14 5m {num(rsi)} · {int(now-g['t'])} sn önce")
     else:lines.append('Dominans eksik veya eski.')
     rates=[]
     for k,label in [('DFEDTARU','Fed üst sınır'),('DGS2','2Y'),('DGS10','10Y')]:
@@ -144,6 +144,7 @@ def contextual(r,now):
     facts=[]
     if fund:
         facts.append(f"Değer USD {num(fund['market_cap'])}, FDV {num(fund['fully_diluted_valuation'])}")
+        facts.append(f"Dolaşım {num(fund['circulating_supply'])} / maksimum {num(fund['max_supply'])}")
         if fund['total_supply'] and fund['circulating_supply'] is not None:facts.append(f"dolaşım {fund['circulating_supply']/fund['total_supply']:.0%}")
     else:facts.append('Arz teyitsiz')
     dex=c.get('dex',{})
@@ -158,7 +159,15 @@ def contextual(r,now):
     news=c.get('news:'+base,[]) if now-discovery.health.get(base,{}).get('t',0)<7200 else []
     listings=[x for x in c.get('listings',[]) if '('+base+')' in x['title']] if now-discovery.health.get('GateNews',{}).get('t',0)<1800 else []
     items=news+listings
-    facts.append(('Duyuru bağlantısı '+items[0]['url']) if items else 'Yeni katalizör teyitsiz')
+    from datetime import datetime,timezone
+    for item in items[:3]:
+        try:
+            dt=datetime.fromisoformat((item.get('release') or item['updated']).replace('Z','+00:00'))
+            if not dt.tzinfo or not 0<=now-dt.timestamp()<7*86400:continue
+            source='Gate' if 'release' in item else 'GitHub / '+base
+            facts.append(f"{source} · {dt.astimezone(timezone.utc):%d.%m.%Y %H:%M} UTC · {item['title']} · {item['url']}")
+        except (KeyError,TypeError,ValueError,AttributeError):continue
+    if not items:facts.append('Yeni katalizör teyitsiz')
     return ' · '.join(facts)
 
 def brief(r,now=None):

@@ -3,11 +3,15 @@ import os,sys,time,signal,threading,json,re
 from pathlib import Path
 
 def main():
-    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{25,}",os.getenv("ATLAS_TG_TOKEN", "").strip()) or not os.getenv("ATLAS_TG_CHAT", "").strip().isdecimal():
+    if os.getenv('ATLAS_RESEARCH_ONLY')=='1':
+        os.environ.pop('ATLAS_TG_TOKEN',None)
+        os.environ.pop('ATLAS_TG_CHAT',None)
+        print('Research only | Telegram disabled',flush=True)
+    elif not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{25,}",os.getenv("ATLAS_TG_TOKEN", "").strip()) or not os.getenv("ATLAS_TG_CHAT", "").strip().isdecimal():
         print("CONFIG REQUIRED: ATLAS_TG_TOKEN and ATLAS_TG_CHAT (runtime secrets)",flush=True)
         return 2
     os.environ['ATLAS_AI']='0'
-    # Private worker: webhook remains local, no exposed ports.
+    # The optional TV listener defaults to loopback.
     data=Path(os.getenv('ATLAS_DATA_DIR','/data'))
     data.mkdir(parents=True,exist_ok=True)
     os.chdir(data)
@@ -25,7 +29,7 @@ def main():
     with storage.exclusive('atlas'):
         atlas_log.install()
         Path('runtime/atlas.stop').unlink(missing_ok=True)
-        print('ATLAS pump-prop-2-cloud | PAPER | worker started; no live orders',flush=True)
+        print('ATLAS intelligence-4.0 | PAPER | worker started; no live orders',flush=True)
         threading.Thread(target=report,daemon=True).start()
         try:atlas_live.main()
         except KeyboardInterrupt:pass

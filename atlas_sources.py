@@ -106,7 +106,7 @@ def sample(points,row,now):
 def indicators(points,now):
     from atlas_watch import rsi14
     result={}
-    for n in TF:
+    for n in INTERVAL:
         step=n*60
         end=int(now//step)*step
         by_end={}
@@ -118,7 +118,7 @@ def indicators(points,now):
         while end in by_end and len(seq)<250:
             seq.append(by_end[end])
             end-=step
-        result[INTERVAL[n]]=dict(count=len(seq),**{
+        result[INTERVAL[n]]=dict(count=len(seq),asOf=seq[0]['t'] if seq else None,**{
             k:rsi14([x[k] for x in reversed(seq)]) for k in ('USDT','BTC','TOTAL','TOTAL2','TOTAL3')})
     return result
 
@@ -140,7 +140,7 @@ def cycle(health,update,now):
         health['cgErrorglobal']='STALE'
     if not interval:return
     import atlas_discovery as discovery
-    if discovery.cache.get('gateTime') and (_key or os.getenv('COINGECKO_DEMO_KEY')):
+    if discovery.cache.get('gateTime'):
         # Do not lose verified chain/address mappings on a same-day restart.
         for filename,keys in [('cg_catalog_cache.json',('cgIds','cgTime')),('cg_cap_cache.json',('caps',))]:
             if keys[0] in discovery.cache:continue
@@ -155,7 +155,7 @@ def cycle(health,update,now):
     spare=int(LIMIT*.98)-len(calls)-math.ceil(horizon/interval)
     supply_period=next((p for p in (600,900,1800,3600) if math.ceil(horizon/p)<=spare),3600)
     jobs=[('global','global',interval),('supply',MARKETS,max(supply_period,interval))]
-    if discovery.cache.get('gateTime') and (_key or os.getenv('COINGECKO_DEMO_KEY')):
+    if discovery.cache.get('gateTime'):
         jobs.append(('catalog','coins/list?include_platform=true',86400))
         ids=discovery.cg_targets()
         if ids:
@@ -194,6 +194,7 @@ def cycle(health,update,now):
             if type(exc) is ValueError and str(exc) in ('age','range','out of order'):
                 reason={'age':'eski veya ileri zaman','range':'geçersiz değer','out of order':'sırasız veri'}[str(exc)]
             health['cgError'+name]=reason
+            if getattr(exc,'code',0) in (401,403) and name in ('catalog','caps'):continue
             if getattr(exc,'code',0) in (401,403,429):
                 state['retry']=now+max(3600,interval)
                 storage.atomic(LEDGER,state)

@@ -19,11 +19,12 @@ def ingest(venue,z,now):
     if not (0<=now-t<=10 and 0<p<1e20 and math.isfinite(v) and v):return
     key=venue,s
     with lock:
-        q=tapes.setdefault(key,deque(maxlen=300))
-        if q and (t<q[-1][0] or int(z['id'])<=int(q[-1][3]['id'])):return
-        q.append((t,p,v,z))
+        q=tapes.setdefault(key,deque(maxlen=100))
+        if q and (t<q[-1][0] or int(z['id'])<=q[-1][3]):return
+        # Keep only fields used by the deep scanner and outcome tracking.
+        q.append((t,p,v,int(z['id'])))
         if len(q)<20 or t-bursts.get(key,{}).get('time',0)<10:return
-        if t-q[0][0]<2:return
+        if t-q[0][0]<2 and len(q)<q.maxlen:return
         sample=[i for i in q if t-i[0]<=60]
         if len(sample)<20:return
         move=100*(p/sample[0][1]-1)
@@ -37,7 +38,8 @@ def recent(venue,s,now):
     with lock:
         q=tapes.get((venue,s))
         if not q or len(q)<100 or not 0<=now-q[-1][0]<5:return
-        return [i[3] for i in list(q)[-100:]]
+        return [dict(id=ident,create_time=t,price=p,size=v,amount=abs(v),side='buy' if v>0 else 'sell')
+                for t,p,v,ident in q]
 
 def merge(pool,now):
     with lock:items=list(bursts.items())

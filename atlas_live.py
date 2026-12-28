@@ -6,8 +6,8 @@ import atlas_radar as radar, atlas_telegram
 import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
-VERSION='3.3'
-BUILD='pump-prop-2-cloud'
+VERSION='4.0'
+BUILD='intelligence-4.0'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
@@ -155,7 +155,7 @@ def decide(m,n,f,g,q,data,news,now,db,cash):
         item=data.get('USDT.D:'+str(n))
         if item and item[0]==f['t']:
             prev=db.execute("select rsi from feed where key='USDT.D' and n=? and t=? and verified=1",(n,f['t']-60*n)).fetchone()
-            if prev:
+            if prev and prev[0] is not None and item[2] is not None:
                 method,hyp=dominance(prev[0],item[2])
                 if hyp:
                     if side!=hyp:reasons.append('USDT.D teknik yapi teyitsiz')
@@ -279,7 +279,7 @@ def panel(st,snap,data,news,now,recent):
             missing=stale(q,now)
             if missing:lines.append('  Giris kapali | eksik/eski '+','.join(missing))
             lines.append('  '+' | '.join(f'{INTERVAL[n]} {explain(s,n,now)}' for n in TF))
-    lines.append(f'USDT.D RSI14 {DOM_LABEL}   '+'   '.join(INTERVAL[n]+' '+(str(round(tv['USDT.D:'+str(n)][2],2)) if 'USDT.D:'+str(n) in tv else '--') for n in TF))
+    lines.append(f'USDT.D RSI14 {DOM_LABEL}   '+'   '.join(INTERVAL[n]+' '+(str(round(tv['USDT.D:'+str(n)][2],2)) if tv.get('USDT.D:'+str(n),[0,0,None])[2] is not None else '--') for n in TF))
     for sym,q in snap.items():
         if fresh(q,now):
             lines.append(f"{sym:14} WS {stamp(q['order_book'])} OBI {q['imbalance']:+.2f} 60s buy/sell {q.get('buy60',0):g}/{q.get('sell60',0):g} liq {q.get('liqSize','--')} {stamp(q.get('public_liquidates'))}")
@@ -439,8 +439,7 @@ def main():
             for key,item in feed.health.copy().items():
                 if key.startswith('FRED:') and isinstance(item,dict):
                     data['reference:'+item['key']]=[item['checked'],item['value'],None,key+' observation '+item['date']]
-            display=tv_values(data)
-            analysis={k:v for k,v in data.items() if k not in display}
+            analysis={k:v for k,v in data.items() if v[3] not in feed.TV or k.startswith('USDT.D:')}
             events=cycle(st,db,snap,now,analysis,news)
             core=set(meta)|{p+a+'_USDT' for a in ASSETS for p in ('','1000','10000','1000000')}
             if not data.get('calendar',[0,0])[1] and not any(z[5] and z[3]==3 and now-z[0]<900 for z in news):

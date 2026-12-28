@@ -12,8 +12,15 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /tekrar /yardim'
 
+
+def urgent_research(card,previous,now):
+    if card['kind'] not in (ui.st.EARLY,ui.st.PUMP,ui.st.MOMENTUM):return False
+    if card['risks'] or card['need'] or card['score']<85 or not ui.st.eligible(card):return False
+    if previous and now-previous['t']<3600:
+        return card['score']>=previous['score']+15 or (card['confirmed'] and not previous['confirmed'])
+    return True
 
 def report_due(now,slot):
     return int(now//300)!=slot
@@ -29,6 +36,12 @@ def command(m,chat,now):
 
 def answer(cmd,arg,d,now):
     if cmd=='/yardim':return HELP
+    if cmd=='/tekrar':
+        import atlas_history
+        return ui.esc(atlas_history.report(arg,now))
+    if cmd=='/makro':
+        if not d:return 'Güncel veri bekleniyor.'
+        return ui.esc(tg.details(d,now)+notes.macro(d,now))
     return ui.answer(cmd,arg,d,now)
 
 
@@ -54,11 +67,14 @@ def run(status):
     path=Path('runtime/telegram.json')
     try:state=json.loads(path.read_bytes())
     except FileNotFoundError:state={}
-    if state.get('bot')!=bot or state.get('chat')!=chat:state=dict(bot=bot,chat=chat,offset=0,sent={})
+    if state.get('bot')!=bot or state.get('chat')!=chat:
+        state=dict(bot=bot,chat=chat,offset=0,sent={},propLedger=state.get('propLedger',dict(balance=2000.0,closed=[])))
     state.setdefault('pending',{})
     state['pending']={k:v for k,v in state['pending'].items() if breaks.permitted(k)
                       and (k.startswith(('cmd/','part/cmd/')) or v.get('policy')==2)}
     history=state.setdefault('confirmedBreaks',{})
+    prop=state.setdefault('propLedger',dict(balance=2000.0,closed=[]))
+    status['propBalance']=prop['balance']
     lock=threading.RLock()
     jobs=queue.Queue(32)
     photos=queue.Queue(12)
@@ -176,11 +192,14 @@ def run(status):
                 save()
             return
         signal=item.get('signal')
-        if (time.time()-item['t']>(10 if signal else 300) or
+        if (time.time()-item['t']>(10 if signal or key.startswith('research/') else 300) or
             signal and (time.time()+5>=signal['expires'] or time.time()-signal['sent']+signal['plan']['age']>=15)):
 
             with lock:
                 state['pending'].pop(key)
+                expired=item.get('photo') or ''
+                if re.fullmatch(r'chart_[a-f0-9]{20}\.png',expired):
+                    (Path('runtime')/expired).unlink(missing_ok=True)
                 status['expiredDelivery']=key
                 save()
             return
@@ -221,7 +240,7 @@ def run(status):
         if file:file.unlink(missing_ok=True)
         time.sleep(1.15)
     save()
-    status['notificationMode']='PAPER · teyitli sinyal/haber/arıza + seçilmiş araştırma; araştırma en fazla 30 dk arayla'
+    status['notificationMode']='PAPER · teyitli sinyal/haber/arıza + seçilmiş araştırma; rutin 30 dk, güçlü gelişme 2 dk'
     status['telegram']='aktif'
     for name,fn in [('poll',poll),('telegram',send),('commands',respond),('analysisCommand',analyze),('chartWorker',chart)]:
         threading.Thread(target=worker,args=(name,fn),daemon=True).start()
@@ -235,11 +254,14 @@ def run(status):
     last_wide=0
     started=last
     def queue_research(rows,d,now):
-        # Send one evidence-led research card at most every 30 minutes.
+        # Strong developments have a separate, bounded fast path.
         # This is observation only; confirmed breakout alerts keep their separate fast path.
         digest=state.setdefault('researchDigest',{})
         by_candidate=digest.setdefault('byCandidate',{})
-        if now-digest.get('last',0)<1800:return False
+        limited=now-digest.get('last',0)<1800
+        if limited and now-digest.get('urgent',0)<120:return False
+        if now-digest.get('evaluated',0)<5:return False
+        digest['evaluated']=now
         choices=[]
         order=(ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG,ui.st.FADE,ui.st.SHORT)
         bonuses={ui.st.PUMP:25,ui.st.EARLY:18,ui.st.MOMENTUM:12,ui.st.LONG:10,ui.st.FADE:5,ui.st.SHORT:4}
@@ -269,23 +291,35 @@ def run(status):
         for _,score,_,row,card,kind,day,history180 in choices:
             ident=kind+'/'+row['symbol']
             previous=by_candidate.get(ident,{})
+            urgent=limited and urgent_research(card,previous,now)
+            if limited and not urgent:continue
+            if previous.get('bar')==row['bar'] and score<=previous['score']:continue
             improved=score>=previous.get('score',0)+15 or (card.get('confirmed') and not previous.get('confirmed'))
             if now-previous.get('t',0)<3600 and not improved:continue
             symbol=row['symbol']
             key='research/'+symbol+'/'+kind.replace(' ','_')+'/'+str(row['bar'])+'/'+str(score)
-            text=ui.message(row,card,d,now)
-            if day is not None:text+='\n'+ui.esc(f'24 saatlik değişim: {day:+.2f}%')
-            text+='\n\n'+ui.bold('ℹ️ ARAŞTIRMA BİLDİRİMİ')+'\n'+ui.esc('Bu kart emir değildir. Giriş/SL/TP yalnızca ayrı teyitli PAPER kırılım kartında yayımlanır.')
-            put(key,text,rich=True,priority=2)
+            import atlas_visual
+            f=row['frames']['5m']
+            ctx=row.get('fundamental') or {}
+            rising=[k for k,z in ctx.get('attention',{}).items() if z.get('rising') and 0<=now-z.get('t',0)<900]
+            info=dict(symbol=symbol,kind=kind,frame=f,rv=f['rv'],facts=row['micro'],score=score,
+                      day=day,repeat=history180,cap=ctx.get('cap'),sent=now,
+                      side=-1 if kind in (ui.st.FADE,ui.st.SHORT) else 1,
+                      additional=' · '.join(k+' ilgi artışı' for k in rising),
+                      dominance=atlas_visual.dominance(d,now))
+            text=f"🔎 {kind} · {symbol.replace('_','/')} · {score}/100\nAraştırma · Giriş teyidi yok. " + ' · '.join(list(card['parts'])[:4])
+            filename=None
             try:
                 import hashlib
-                image=research.png(row)
-                filename='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
-                (Path('runtime')/filename).write_bytes(image)
-                put(key+'/chart',f'📊 {symbol} · 5m mum grafiği · {notes.stamp(row["bar"])}',filename,priority=3)
+                image=atlas_visual.card_image(info,row)
+                name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
+                (Path('runtime')/name).write_bytes(image)
+                filename=name
             except Exception as exc:
                 status['researchChartError']=type(exc).__name__
-            digest['last']=now
+            put(key,text,filename,priority=1 if urgent else 2)
+            if urgent:digest['urgent']=now
+            else:digest['last']=now
             by_candidate[ident]=dict(t=now,score=score,confirmed=bool(card.get('confirmed')),bar=row['bar'])
             digest['byCandidate']={k:v for k,v in by_candidate.items() if now-v.get('t',0)<7*86400}
             status['lastResearchAlert']=dict(t=now,symbol=symbol,kind=kind,score=score,history180=history180.get('count',0))
@@ -327,9 +361,12 @@ def run(status):
                 if early and ui.st.eligible(early) and not early['risks']:
                     base=history.setdefault('base/'+row['symbol'],dict(bar=row['bar']))
                     if row['bar']-base['bar']>900:base['bar']=row['bar']
-            for uid,text in outcomes(history,state['sent'],now):
+            last_entry=prop.get('lastEntry')
+            for uid,text in outcomes(history,state['sent'],now,prop,d.get('GateWS')):
                 put(uid,text,priority=0)
                 changed=True
+            changed=changed or prop.get('lastEntry')!=last_entry
+            status['propBalance']=d['propBalance']=prop['balance']
             for uid,text in invalidations(history,state['sent'],rows,d,now):
                 put(uid,text,priority=0)
                 changed=True
@@ -343,7 +380,7 @@ def run(status):
             for uid,text in official(d,now):
                 put(uid,text,priority=1)
             for url,text in atlas_tracking.news(stories,now):
-                if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(delist|delisting|will list|trading starts|launches perpetual)\b',text,re.I):
+                if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(delist|delisting|will list|trading starts|launches perpetual|unlock|vesting|partnership|collaboration|migration|upgrade)\b',text,re.I):
                     put('verified-news/gate/'+url.split('/')[-1],text,priority=1)
                 notes.updates.append((now,text))
             for ident,label,row,card in atlas_tracking.events(watch,d,rows,now):
@@ -404,27 +441,45 @@ def invalidations(history,sent,rows,d,now):
         s=old['symbol']
         f=frames.get(s) or d.get('GateREST',{}).get(s+'5')
         if not f or not 0<=now-f['t']<300 or f['t']<=old['bar']:continue
+        if old.get('entered') and old.get('profile')=='prop':continue
         if old['side']*(f['c']-old['level'])<=0:
             old['invalid']=True
             yield 'invalidated/'+old['uid'],f"{s} · Önceki kırılım geçersiz. 5m kapanış {f['c']:.8g}, seviye {old['level']:.8g}."
 
-def outcomes(history,sent,now):
+def settle_prop(prop,a,price,now):
+    if a.get('profile')!='prop' or a.get('settled') or prop is None:return
+    p=a['plan']
+    pnl=p['qty']*(a['side']*(price-a['fill'])-p['entry']*p['costBp']/10000)
+    prop['balance']+=pnl
+    prop['closed']=(prop['closed']+[dict(uid=a['uid'],t=now,exit=price,net=pnl)])[-200:]
+    a['settled']=True
+
+def outcomes(history,sent,now,prop=None,quotes=None):
     import atlas_flow
     for a in list(history.values()):
         uid=a.get('uid')
-        if not uid or uid not in sent or not a.get('plan') or a.get('invalid') or a.get('closed'):continue
-        if now-sent[uid]>3600:continue
+        if not uid or (uid not in sent and not a.get('entered')) or not a.get('plan') or a.get('invalid') or a.get('closed'):continue
+        if now-sent.get(uid,a.get('sent',0))>3600:
+            if a.get('entered') and a.get('profile')=='prop' and not a.get('closed'):
+                q=(quotes or {}).get(a['symbol'],{})
+                if q.get('fresh') and 0<=now-q.get('book_ticker',0)<10:
+                    price=q['bid' if a['side']>0 else 'ask']
+                    settle_prop(prop,a,price,now)
+                    a['closed']=True
+                    yield 'outcome/'+uid+'/time',f"PROP PAPER · {a['symbol']} · 1 saatlik senaryo sonu {price:.8g}"
+            continue
         if not a.get('entered') and now>a['expires']+10:continue
         with atlas_flow.lock:
             tape=list(atlas_flow.tapes.get(('future',a['symbol']),()))
         p=a['plan']
-        for ts,price,_,z in tape:
-            ident=int(z['id'])
-            if ts<=sent[uid] or not 0<=now-ts<=10 or ident<=a.get('cursor',-1):continue
+        for ts,price,_,ident in tape:
+            if ts<=sent.get(uid,a.get('sent',0)) or not 0<=now-ts<=10 or ident<=a.get('cursor',-1):continue
             a['cursor']=ident
             if not a.get('entered'):
                 if ts<=a['expires'] and min(p['entry'],p['edge'])<=price<=max(p['entry'],p['edge']):
                     a['entered']=ts
+                    a['fill']=price
+                    if prop is not None and a.get('profile')=='prop':prop['lastEntry']=ts
                 continue
             side=a['side']
             if side*(price-p['sl'])<=0:
@@ -436,6 +491,7 @@ def outcomes(history,sent,now):
                 a['hit']=reached
                 label='TP'+str(reached)
                 if reached==3:a['closed']=True
+            if a.get('closed'):settle_prop(prop,a,price,now)
             color='🔴' if label=='SL' else '🟢'
             yield 'outcome/'+uid+'/'+label,f"{color} PAPER · {a['symbol']} · {label} seviyesine ulaşıldı. Gate işlem fiyatı {price:.8g}. Sanal seviye takibi."
             if a.get('closed'):break

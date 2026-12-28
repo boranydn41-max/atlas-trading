@@ -134,7 +134,7 @@ def dominance_view(d):
         except (OSError,ValueError,AttributeError):pass
     for n,label in {**LABEL,1440:'1D'}.items():
         v=tv.get('USDT.D:'+str(n))
-        shown=f"TradingView kapanış %{v[1]:.4f} · {clock(v[0])}" if v and v[0]==int(now//(60*n))*60*n else 'TradingView kapanışı yok'
+        shown=f"TradingView kapanış %{v[1]:.4f} · RSI14 {v[2]:.2f} · {clock(v[0])}" if v and v[0]==int(now//(60*n))*60*n else 'TradingView kapanışı yok'
         try:seq=closed_series(src.get('bars',{}).get(str(n),[]),n,now)
         except (KeyError,ValueError,TypeError,AttributeError):seq=[]
         r,note=hypothesis(seq)
