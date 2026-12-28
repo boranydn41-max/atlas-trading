@@ -131,6 +131,9 @@ def auto_offer(q,symbol,bar,public,now):
         q.put_nowait((symbol,bar,now,public))
         return True
 
+def auto_waiting(symbol,now):
+    with auto_lock:return symbol in auto_pending and 0<=now-auto_attempts.get(symbol,0)<45
+
 def auto_get(symbol,bar,now):
     with auto_lock:
         z=auto_results.get(symbol)
