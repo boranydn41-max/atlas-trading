@@ -60,6 +60,48 @@ def answer(cmd,arg,d,now):
     return ui.answer(cmd,arg,d,now)
 
 
+def technical_snapshot(r,d,now):
+    """Descriptive closed-candle research, independent of entry eligibility."""
+    import atlas_technical as tech
+    fs=r.get('frames') or {}
+    def fmt(v, spec='.4g'):
+        return format(v,spec) if isinstance(v,(int,float)) else 'eksik'
+    def direction(v):
+        return {1:'↑',-1:'↓',0:'→'}.get(v,'—')
+    lines=[ui.bold('📊 ATLAS · TEKNİK ARAŞTIRMA · '+r['symbol'].replace('_','/')),
+           ui.esc('Gate USDT verisi · PAPER · emir değil'),
+           ui.bold('🧭 Çoklu zaman dilimi')]
+    for n,k in reversed(list(tech.PERIODS.items())):
+        f=fs.get(k)
+        if not f:
+            lines.append(ui.esc(k+' · veri eksik'));continue
+        age=now-f.get('t',0)
+        fresh='güncel' if 0<=age<n*60+3 else 'eski'
+        lines.append(ui.esc(f"{k} {direction(f.get('trend'))} · RSI {fmt(f.get('rsi'),'.1f')} · ADX {fmt(f.get('adx'),'.1f')} · {fresh}"))
+    for k in ('1h','15m','5m'):
+        f=fs.get(k) or {};a=f.get('advanced') or {}
+        if not f:continue
+        lines.append(ui.bold('📈 '+k+' · İndikatörler'))
+        bb=f.get('bb') or [];macd=f.get('macd') or []
+        lines.append(ui.esc('Bollinger '+(' / '.join(fmt(v) for v in bb) if bb else 'eksik')+' · '+('genişliyor' if a.get('expanding') else 'sıkışma' if a.get('squeeze') else 'dengeli' if a else 'durum eksik')))
+        lines.append(ui.esc('MACD histogram '+fmt(macd[2] if len(macd)>2 else None)+' · Δ '+fmt(a.get('histDelta'))))
+        lines.append(ui.esc('EMA9/21 '+fmt(a.get('ema9'))+' / '+fmt(a.get('ema21'))+' · VWAP '+fmt(f.get('vwap'))))
+        lines.append(ui.esc('Destek '+fmt(f.get('support'))+' · Direnç '+fmt(f.get('resistance'))+' · Hacim '+fmt(f.get('rv'),'.2f')+'×'))
+        div=a.get('divergence') or []
+        lines.append(ui.esc('Uyumsuzluk: '+(', '.join(str(v[0])+' '+direction(v[1])+' '+str(v[2]) for v in div) if div else 'saptanmadı' if a else 'veri eksik')+' · '+str(a.get('phase','birikim verisi eksik'))))
+    x=r.get('micro') or {}
+    lines.append(ui.bold('💰 Para akışı'))
+    lines.append(ui.esc('CVD '+fmt(x.get('cvd'))+' · Spot '+fmt(x.get('spotDelta'))+' · OI '+fmt(x.get('oi'),'.2%')+' · Funding '+fmt(x.get('rate'),'.3%')))
+    lines.append(ui.bold('🌍 Temel / makro'))
+    lines.append(ui.esc(ui.optional_context(r,now))[:600])
+    lines.append(ui.esc(ui.economic(d or {},now)))
+    setups=r.get('setups') or []
+    lines.append(ui.bold('🎯 Strateji sonucu'))
+    lines.append(ui.esc('Araştırma adayları: '+', '.join(s['kind'] for s in setups[:5]) if setups else 'Teyitli yeni kurulum yok. Bu, teknik analizin yapılmadığı anlamına gelmez.'))
+    lines.append(ui.esc('İşlem seviyesi veya kâr garantisi verilmez; ayrı risk teyidi gerekir.'))
+    return '\n'.join(lines)
+
+
 def transition(old,r):
     active=r['state'] in (radar.OK,radar.PENDING)
     if old and old['active'] and (not active or old['side']!=r['side']):return 'Önceki aday geçersiz'
@@ -168,17 +210,9 @@ def run(status):
                 r=research.lookup(symbol)
                 d=tg.snapshot(time.time())
                 now=time.time()
-                if d and symbol in notes.layers.props:
-                    text=ui.prop(symbol,d,now,False)+'\n'+ui.esc(notes.macro(d,now))
-                else:
-                    cards=ui.st.evaluate(r,now)
-                    best=max(cards.values(),key=lambda c:(ui.st.eligible(c),c['score']))
-                    if r.get('setups'):
-                        import atlas_technical
-                        text=ui.esc(atlas_technical.summary(r,r['setups'][0]))
-                    else:text=ui.message(r,best,d or {},now)
-                    r=oriented(r,best)
-                put(key,text,rich=True,priority=1)
+                text=technical_snapshot(r,d,now)
+                r=dict(r,sl=None,zone=None)
+                send_pages(key,text)
             photos.put_nowait((key,r))
         except Exception as exc:
             put(key,'Grafik veya analiz için yeterli güncel veri alınamadı. Örnek /grafik BTC 5m · /analiz SKYAI')
@@ -356,7 +390,7 @@ def run(status):
             setup=next((s for s in valid if s['kind']=='Haber İvmesi'),valid[0])
             if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
             key=f"research/tech/{sym}/{setup['bar']}"
-            text=tech.summary(row,setup)
+            text=tech.summary(row,setup).replace('\\n','\n')
             name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
             try:(Path('runtime')/name).write_bytes(research.png(dict(row,strategy=setup['kind'])))
             except (ValueError,OSError,KeyError):name=None
