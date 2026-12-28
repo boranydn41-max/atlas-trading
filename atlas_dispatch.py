@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /yardim'
+HELP='/scalp /shortterm /midterm /longterm /kaynaklar /audit /prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /yardim'
 
 
 def urgent_research(card,previous,now):
@@ -144,10 +144,19 @@ def command(m,chat,now):
 
 
 def answer(cmd,arg,d,now):
+    import atlas_horizons as horizons
+    if cmd in horizons.RULES:return ui.esc(horizons.report(cmd,radar.latest.get('rows',[]),now))
+    if cmd=='/audit':return ui.esc(horizons.audit_report())
+    if cmd=='/kaynaklar':return ui.esc(horizons.sources(now))+'\n'+answer('/haber',arg,d,now)
     if cmd=='/yardim':return HELP
     if cmd=='/strateji':
         import atlas_validation
-        return ui.esc('\n'.join(f"{k} · {v['samples']}/{v['recorded']} · "+('PAPER uygun' if v['eligible'] else 'araştırma') for k,v in atlas_validation.reports.items()) or 'Örnek bekleniyor')
+        lines=[]
+        for name,z in {**atlas_validation.reports,**(d or {}).get('status',{}).get('horizonStats',{})}.items():
+            net=z.get('expectancy')
+            lines.append(f"{name} · {z.get('count',0)}/{z['recorded']} · net beklenti "+('—' if net is None else f"{net:+.3%}")+
+                         (' · PAPER uygun' if z.get('eligible') else ' · araştırma'))
+        return ui.esc('\n'.join(lines) or 'Örnek bekleniyor')
     if cmd=='/katalizor':
         import atlas_catalyst as cat
         rows=sorted((e for e in cat.events.copy().values() if 0<=now-e['published']<86400),key=lambda e:e['published'],reverse=True)[:8]
@@ -253,6 +262,20 @@ def oriented(r,c):
     return dict(r,sl=f['c']-side*1.5*f['atr']) if ui.st.eligible(c) else dict(r,sl=None,zone=None)
 
 
+def duplicate(state,key):
+    return any(key in state.get(bucket,{}) for bucket in ('sent','pending','failed'))
+
+
+def receipt(state,key,item,mid,now):
+    state['pending'].pop(key)
+    state['sent']={k:t for k,t in state['sent'].items() if now-t<86400}
+    state['sent'][key]=now
+    if item.get('signal'):
+        state['pending']['chart/'+key]=dict(policy=2,t=now,priority=1,parent=mid,
+            chartSignal=item['signal'],candles=item.get('candles'),photo=None,text='')
+    return dict(t=now,key=key,message_id=mid)
+
+
 def run(status):
     token=(tg._secret or os.getenv('ATLAS_TG_TOKEN','')).strip()
     chat=os.getenv('ATLAS_TG_CHAT','').strip()
@@ -264,8 +287,8 @@ def run(status):
     if state.get('bot')!=bot or state.get('chat')!=chat:
         state=dict(bot=bot,chat=chat,offset=0,sent={},propLedger=state.get('propLedger',dict(balance=2000.0,closed=[])))
     state.setdefault('pending',{})
-    state['pending']={k:v for k,v in state['pending'].items() if breaks.permitted(k)
-                      and (k.startswith(('cmd/','part/cmd/')) or v.get('policy')==2)}
+    state['pending']={k:v for k,v in state['pending'].items() if breaks.permitted(k) and (not k.startswith('confirmed-break/') or v.get('policy')==3)
+                      and (k.startswith(('cmd/','part/cmd/')) or v.get('policy') in (2,3))}
     history=state.setdefault('confirmedBreaks',{})
     prop=state.setdefault('propLedger',dict(balance=2000.0,closed=[]))
     status['propBalance']=prop['balance']
@@ -276,12 +299,12 @@ def run(status):
     def put(key,text,photo=None,rich=False,priority=2,proof=None,signal=None,candles=None):
         with lock:
             if not breaks.permitted(key):return
-            if key in state['sent'] or key in state['pending'] or key in state.get('failed',{}):return
+            if duplicate(state,key):return
             if rich and len(text)>3900:
                 import html
                 text=html.unescape(re.sub('<[^>]*>','',text))[:3900]
                 rich=False
-            state['pending'][key]=dict(policy=2,signal=signal,candles=candles,text=text[:3900],t=time.time(),photo=photo,rich=rich,priority=priority,proof=proof)
+            state['pending'][key]=dict(policy=3,signal=signal,candles=candles,text=text[:3900],t=time.time(),photo=photo,rich=rich,priority=priority,proof=proof)
             save()
     def send_pages(key,text,proof=None):
         chunks=ui.pages(text)
@@ -298,6 +321,10 @@ def run(status):
                 delay=1
             except Exception as exc:
                 status[name]=str(exc) if isinstance(exc,tg.BotError) else type(exc).__name__
+                if name=='poll' and isinstance(exc,tg.BotError) and 'HTTP 409 ' in str(exc):
+                    status['pollConflict']=time.time()
+                    time.sleep(300)
+                    continue
                 time.sleep(max(delay,getattr(exc,'retry_after',0)))
                 delay=min(delay*2,60)
     def poll():
@@ -334,7 +361,7 @@ def run(status):
                     pending=sum(auto(k) for k in state['pending'])
                     failed=sum(auto(k) and now-t<86400 for k,t in state.get('failed',{}).items())
                     latest=receipts[-1] if receipts else {}
-                diag=status.get('researchScan',{})
+                diag=status.get('growthScan',{})
                 detail=['📡 ATLAS · BİLDİRİM KONTROLÜ','PAPER · otomatik bildirim tanısı',
                         'Planlayıcı: '+str(status.get('schedule','başlıyor')),
                         'Son araştırma turu: '+(notes.stamp(diag['t']) if diag.get('t') else 'henüz yok'),
@@ -347,8 +374,7 @@ def run(status):
                         'Birikim/devam iki ayrı örnek: '+str(status.get('growthScan',{}).get('ready',0)),
                         'Birikim engelleri: '+str(status.get('growthScan',{}).get('reasons',{})),
                         'Öncelikli tekrar taraması: '+str(status.get('priorityRechecks',0)),
-                        'Sürüm testi: '+('teslim edildi' if any(z['key']=='recovery/diagnostic-43-1' for z in receipts) else 'henüz doğrulanmadı'),
-                        'Son gözlem turu: '+(notes.stamp(status['observationScan']['t']) if status.get('observationScan',{}).get('t') else 'henüz yok'),
+                        'Grafik hatası: '+str(status.get('chartFailure','yok')),
                         'Başlıca filtre engelleri: '+str(diag.get('reasons','henüz yok')),
                         'Kuyrukta otomatik: '+str(pending),
                         'Son otomatik teslim: '+(notes.stamp(latest['t'])+' · '+latest['key'] if latest else 'kayıt yok'),
@@ -438,13 +464,27 @@ def run(status):
         if file and not signal and len(item['text'].encode('utf-16-le'))//2>1000:
             file=None
         try:
-            if item.get('signal'):
+            if item.get('chartSignal'):
+                import atlas_visual
+                result=atlas_visual.send_chart(tg.api,token,chat,item)
+            elif item.get('signal'):
                 import atlas_visual
                 result=atlas_visual.deliver(tg.api,token,chat,item['text'],item['signal'],item.get('candles'))
             elif file:result=tg.api(token,'sendPhoto',chat_id=chat,caption=item['text'],photo=file.read_bytes())
-            else:result=tg.api(token,'sendMessage',chat_id=chat,text=item['text'],**({'parse_mode':'HTML','link_preview_options':{'is_disabled':True}} if item.get('rich') else {}))
-        except tg.BotError as exc:
-            if 'HTTP 400 ' in str(exc):
+            else:
+                parent=next((z['message_id'] for z in reversed(state.get('receipts',[]))
+                             if key=='invalidated/'+z['key'] or key.startswith('outcome/'+z['key']+'/')),None)
+                reply={'reply_parameters':dict(message_id=parent,allow_sending_without_reply=True)} if parent else {}
+                result=tg.api(token,'sendMessage',**reply,chat_id=chat,text=item['text'],**({'parse_mode':'HTML','link_preview_options':{'is_disabled':True}} if item.get('rich') else {}))
+        except Exception as exc:
+            if item.get('chartSignal') and not getattr(exc,'retry_after',0):
+                with lock:
+                    state['pending'].pop(key)
+                    state.setdefault('failed',{})[key]=time.time()
+                    status['chartFailure']=dict(key=key,error=type(exc).__name__)
+                    save()
+                return
+            if isinstance(exc,tg.BotError) and 'HTTP 400 ' in str(exc):
                 with lock:
                     if file and not signal:
                         state['pending'][key]['photo']=None
@@ -461,10 +501,7 @@ def run(status):
         if type(mid)!=int or mid<=0:raise ValueError('message_id')
         now=time.time()
         with lock:
-            state['pending'].pop(key)
-            state['sent']={k:t for k,t in state['sent'].items() if now-t<86400}
-            state['sent'][key]=now
-            status['lastDelivery']=dict(t=now,key=key,message_id=mid)
+            status['lastDelivery']=receipt(state,key,item,mid,now)
             if item.get('proof'):status['lastDelivery']['proof']=item['proof']
             state['receipts']=(state.get('receipts',[])+[status['lastDelivery']])[-300:]
             status['telegram']='aktif'
@@ -472,7 +509,7 @@ def run(status):
         if file:file.unlink(missing_ok=True)
         time.sleep(1.15)
     save()
-    status['notificationMode']='PAPER · teyitli sinyal/haber/arıza + seçilmiş araştırma; rutin 30 dk, güçlü gelişme 2 dk'
+    status['notificationMode']='PAPER · doğrulanmış modeller, haber ve kritik durumlar'
     status['telegram']='aktif'
     for name,fn in [('poll',poll),('telegram',send),('commands',respond),('analysisCommand',analyze),('chartWorker',chart)]:
         threading.Thread(target=worker,args=(name,fn),daemon=True).start()
@@ -514,224 +551,6 @@ def run(status):
             radar.tracking[sym]=max(radar.tracking.get(sym,0),now+600)
             if ready:growth_ready[sym]=ev
         status['growthScan']=dict(t=now,first=len(growth_samples),ready=len(growth_ready),reasons=dict(reasons.most_common(5)))
-    def growth_allowed(sym,now,early=False):
-        ev=growth_ready.get(sym)
-        if not ev:return False
-        if early!=(ev['stage']=='ERKEN BİRİKİM'):return False
-        old=state.get('growthSent',{}).get(sym,{})
-        return now-old.get('t',0)>=300 and (old.get('stage')!=ev['stage'] or now-old.get('t',0)>=3600)
-    def growth_sent(sym,now):
-        old=state.setdefault('growthSent',{})
-        old[sym]=dict(t=now,stage=growth_ready[sym]['stage'])
-        state['growthSent']={k:v for k,v in old.items() if now-v['t']<86400}
-    def growth_label(sym):
-        ev=growth_ready[sym]
-        room=ev['room']
-        return ev['stage']+' · '+('Üst direnç mesafesi %'+format(room,'.2f') if room is not None else 'İncelenen seviyelerde üst direnç yok; daha uzak seviyeler belirsiz')+'\nSpot/vadeli pozitif akış: en az 90 sn ayrı iki gözlem (kesintisiz akış garantisi değil).'
-    def queue_research(rows,d,now):
-        # Strong developments have a separate, bounded fast path.
-        # This is observation only; confirmed breakout alerts keep their separate fast path.
-        digest=state.setdefault('researchDigest',{})
-        by_candidate=digest.setdefault('byCandidate',{})
-        limited=now-digest.get('last',0)<1800
-        if limited and now-digest.get('urgent',0)<120:return False
-        if now-digest.get('evaluated',0)<5:return False
-        digest['evaluated']=now
-        choices=[]
-        order=(ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG,ui.st.FADE,ui.st.SHORT)
-        bonuses={ui.st.PUMP:25,ui.st.EARLY:18,ui.st.MOMENTUM:12,ui.st.LONG:10,ui.st.FADE:5,ui.st.SHORT:4}
-        severe=('manipülasyon riski','likidite/spread','likidite veya spread','wash trading','tekrarlanan boyutlar')
-        ranked=radar.rank(rows,now)
-        from collections import Counter
-        reasons=Counter()
-        for row in ranked:
-            if not row.get('symbol','').endswith('_USDT') or not ui.st.future(row):
-                reasons['vadeli kontrat teyitsiz']+=1
-                continue
-            try:cards=ui.st.evaluate(row,now)
-            except (ValueError,KeyError,TypeError,AttributeError,IndexError):
-                reasons['değerlendirme hatası']+=1
-                continue
-            if not cards:
-                reasons['güncel strateji verisi yok']+=1
-                continue
-            best=max(cards.values(),key=lambda z:z['score'])
-            if not any(research_candidate(row,z,now) for z in cards.values()):
-                reasons[(best.get('risks') or best.get('need') or ['puan/kanıt eşiği'])[0]]+=1
-            history180=row.get('history180') or {}
-            x=row.get('micro') or {}
-            day=x.get('futureDay',x.get('day'))
-            for kind in order:
-                card=cards.get(kind)
-                if not research_candidate(row,card,now):continue
-                if kind in (ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG) and row['symbol'].rsplit('_',1)[0] not in notes.layers.props:
-                    if not growth_allowed(row['symbol'],now,early=kind==ui.st.EARLY):
-                        reasons['birikim/devam teyidi']+=1
-                        continue
-                repeated=history180.get('count',0)>=2
-                minimum=(50 if repeated else 55) if kind==ui.st.PUMP else (55 if repeated else 60) if kind==ui.st.EARLY else 65 if kind in (ui.st.FADE,ui.st.SHORT) else 60
-                if card.get('score',0)<minimum:continue
-                risk_text=' '.join(card.get('risks',[])+row.get('risks',[])).lower()
-                if any(term in risk_text for term in severe):continue
-                bonus=bonuses[kind]
-                if repeated:bonus+=min(12,history180.get('count',0)*2)
-                bonus+=min(10,history180.get('threeX',0)*5)
-                if day is not None and 10<=day<=30:bonus+=8
-                choices.append((card['score']+bonus,card['score'],row['checked'],row,card,kind,day,history180))
-                break
-        status['researchScan']=dict(t=now,rows=len(ranked),qualified=len(choices),technical=sum(bool(r.get('setups')) for r in ranked),reasons=' · '.join(f'{k}: {v}' for k,v in reasons.most_common(4)) or 'yok')
-        choices.sort(key=lambda item:(-item[0],-item[1],-item[2]))
-        for _,score,_,row,card,kind,day,history180 in choices:
-            ident=kind+'/'+row['symbol']
-            previous=by_candidate.get(ident,{})
-            urgent=limited and urgent_research(card,previous,now)
-            if limited and not urgent:continue
-            if previous.get('bar')==row['bar'] and score<=previous['score']:continue
-            improved=score>=previous.get('score',0)+15 or (card.get('confirmed') and not previous.get('confirmed'))
-            if now-previous.get('t',0)<3600 and not improved:continue
-            symbol=row['symbol']
-            key='research/'+symbol+'/'+kind.replace(' ','_')+'/'+str(row['bar'])+'/'+str(score)
-            import atlas_visual
-            f=row['frames']['5m']
-            ctx=row.get('fundamental') or {}
-            rising=[k for k,z in ctx.get('attention',{}).items() if z.get('rising') and 0<=now-z.get('t',0)<900]
-            info=dict(symbol=symbol,kind=kind,frame=f,rv=f['rv'],facts=row['micro'],score=score,
-                      day=day,repeat=history180,cap=ctx.get('cap'),sent=now,
-                      side=-1 if kind in (ui.st.FADE,ui.st.SHORT) else 1,
-                      additional=' · '.join(k+' ilgi artışı' for k in rising),
-                      dominance=atlas_visual.dominance(d,now))
-            text=f"🔎 {kind} · {symbol.replace('_','/')} · {score}/100\nAraştırma · Giriş teyidi yok. " + ' · '.join(list(card['parts'])[:4])
-            text+='\nVeri anı: '+notes.stamp(row['checked'])+'\n'+research_brief(row,d,now)
-            if kind in (ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG) and symbol in growth_ready:text+='\n'+growth_label(symbol)
-            if card.get('need'):text+='\nEksik teyit: '+', '.join(card['need'])
-            if card.get('risks'):text+='\nVeri sınırlaması: '+', '.join(card['risks'])
-            filename=None
-            try:
-                import hashlib
-                image=atlas_visual.card_image(info,row)
-                name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
-                (Path('runtime')/name).write_bytes(image)
-                filename=name
-            except Exception as exc:
-                status['researchChartError']=type(exc).__name__
-            put(key,text,filename,priority=1 if urgent else 2)
-            if kind in (ui.st.PUMP,ui.st.EARLY,ui.st.MOMENTUM,ui.st.LONG) and symbol in growth_ready:growth_sent(symbol,now)
-            if urgent:digest['urgent']=now
-            else:digest['last']=now
-            by_candidate[ident]=dict(t=now,score=score,confirmed=bool(card.get('confirmed')),bar=row['bar'])
-            digest['byCandidate']={k:v for k,v in by_candidate.items() if now-v.get('t',0)<7*86400}
-            status['lastResearchAlert']=dict(t=now,symbol=symbol,kind=kind,score=score,history180=history180.get('count',0))
-            return True
-        return False
-
-    def technical_alert(rows,d,now):
-        import atlas_technical as tech,atlas_global,hashlib
-        seen=state.setdefault('technicalSeen',{})
-        if now-seen.get('last',0)<120:return
-        for row in radar.rank(rows,now):
-            sym=row['symbol']
-            if not row.get('setups') or now-seen.get(sym,0)<1800:continue
-            # Reuse validated research observations while the closed candle is still current.
-            # Never use this path for an actionable trade.
-            if not 0<=now-row.get('checked',0)<90:continue
-            valid=[s for s in row['setups'] if 0<=now-s.get('at',0)<90]
-            if not valid:continue
-            valid=[s for s in valid if s['side']<0 or sym.rsplit('_',1)[0] in notes.layers.props or growth_allowed(sym,now,early=s['kind']=='EARLY PUMP')]
-            if not valid:continue
-            setup=next((s for s in valid if s['kind']=='Haber İvmesi'),valid[0])
-            if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
-            key=f"research/tech/{sym}/{setup['bar']}"
-            text=tech.summary(row,setup).replace('\\n','\n')+'\nVeri anı: '+notes.stamp(setup['at'])+'\n'+research_brief(row,d,now)
-            if setup['side']>0 and sym in growth_ready:text+='\n'+growth_label(sym)
-            name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
-            try:(Path('runtime')/name).write_bytes(research.png(dict(row,strategy=setup['kind'])))
-            except (ValueError,OSError,KeyError):name=None
-            seen['last']=seen[sym]=now
-            put(key,text,name,priority=2)
-            if setup['side']>0 and sym in growth_ready:growth_sent(sym,now)
-            return
-
-    def observation_alert(rows,d,now):
-        from collections import Counter
-        import hashlib
-        seen=state.setdefault('observationSeen',{})
-        choices=[]
-        for row in radar.rank(rows,now):
-            try:
-                sym=row['symbol']
-                events=observed_technical(row,now)
-                if sym.rsplit('_',1)[0] not in notes.layers.props:
-                    events=[e for e in events if e['side']>0 and growth_allowed(sym,now)]
-                    f=row['frames'].get('5m') or {}
-                    if growth_allowed(sym,now,early=True) and f.get('advanced') and len(f.get('bb') or [])==2:
-                        events.append(dict(kind='Direnç öncesi birikim',side=1,frame='5m',bar=f['t'],rv=f['rv']))
-                choices.extend((event['rv'],row,event) for event in events)
-            except (KeyError,TypeError,ValueError,IndexError):continue
-        status['observationScan']=dict(t=now,qualified=len({r['symbol'] for _,r,_ in choices}))
-        if now-seen.get('last',0)<600:return
-        for _,row,event in sorted(choices,key=lambda x:x[0],reverse=True):
-            sym=row['symbol']
-            if now-seen.get(sym,0)<3600 or now-state.get('technicalSeen',{}).get(sym,0)<300:continue
-            if any(a.get('symbol')==sym and now-a.get('sent',0)<300 for a in history.values()):continue
-            key=f"research/observed/{sym}/{event['frame']}/{event['bar']}/{event['side']}"
-            if key in state['sent'] or key in state['pending'] or key in state.get('failed',{}):continue
-            f=row['frames'][event['frame']]
-            a=f['advanced']
-            x=row['micro']
-            def flow(k,t,age):
-                v=x.get(k)
-                return f'{v:+.4g}' if isinstance(v,(int,float)) and 0<=now-x.get(t,0)<age else 'güncel veri yok'
-            lines=['🔎 ATLAS · ÖNEMLİ TEKNİK BULGU',
-                   sym.replace('_','/')+' · '+event['frame']+' · '+event['kind'],
-                   'Yukarı yönlü gözlem' if event['side']>0 else 'Aşağı yönlü gözlem',
-                   f"Fiyat {f['c']:.7g} · Hacim {f['rv']:.2f}× · RSI {f['rsi']:.1f} · ADX {f['adx']:.1f}",
-                   f"Bollinger {f['bb'][0]:.7g}–{f['bb'][1]:.7g} · MACD Δ {a['histDelta']:+.4g}",
-                   'CVD '+flow('cvd','flowTime',90)+' · Spot '+flow('spotDelta','spotTime',90),
-                   'OI '+flow('oi','oiTime',610)+' (oran)',
-                   f"Destek {f['support']:.7g} · Direnç {f['resistance']:.7g}",
-                   'Mum kapanışı: '+notes.stamp(event['bar']),
-                   ui.optional_context(row,now)[:220],
-                   'Araştırma bulgusu; tam işlem teyidi yok. Giriş, SL ve TP verilmez.']
-            lines.insert(-1,research_brief(row,d,now))
-            if event['side']>0 and sym in growth_ready:lines.insert(-1,growth_label(sym))
-            name=None
-            try:
-                name='chart_'+hashlib.sha256(key.encode()).hexdigest()[:20]+'.png'
-                (Path('runtime')/name).write_bytes(research.png(dict(row,sl=None,zone=None)))
-                lines.append('Grafik: 5m referans')
-            except (ValueError,OSError,KeyError,TypeError,IndexError):name=None
-            put(key,'\n'.join(lines),name,priority=2)
-            if event['side']>0 and sym in growth_ready:growth_sent(sym,now)
-            seen['last']=seen[sym]=now
-            state['observationSeen']={k:v for k,v in seen.items() if now-v<86400}
-            save()
-            return
-
-    def catalyst_alert(rows,d,now):
-        import atlas_catalyst as cat
-        seen=state.setdefault('catalystSent',{})
-        if now-seen.get('last',0)<45:return
-        for e in sorted(cat.events.copy().values(),key=lambda a:a['published'],reverse=True):
-            if not 0<=now-e['published']<3600:continue
-            sym=e['symbol'];ident=e['id']
-            row=next((r for r in rows if r['symbol']==sym and 0<=now-r['checked']<120),None)
-            stage='analysis' if row else 'news'
-            if ident+'/analysis' in seen or ident+'/'+stage in seen:continue
-            key='research/catalyst/'+ident+'/'+stage
-            if key in state['pending'] or key in state['sent']:continue
-            lines=['🌐 ATLAS · KATALİZÖR ARAŞTIRMASI',sym.replace('_','/')+' · '+e['kind'],
-                   e['source']+' · '+notes.stamp(e['published']),e['title'],e['url'],e['identity'],
-                   'Duyuru yükseliş garantisi değildir; önceden fiyatlanmış olabilir.']
-            if row:
-                lines.append(research_brief(row,d,now))
-                lines.append(growth_label(sym) if sym in growth_ready else 'Birikim/devam teyidi henüz yok.')
-            else:lines.append('Derin tarama önceliklendirildi; güncel sonuç henüz yok.')
-            put(key,'\n'.join(lines),priority=1)
-            seen[ident+'/'+stage]=seen['last']=now
-            state['catalystSent']={k:v for k,v in seen.items() if now-v<86400}
-            save()
-            return
-
     def schedule():
         nonlocal last,last_wide
         time.sleep(2)
@@ -748,11 +567,8 @@ def run(status):
         if not d:return
         rows=radar.latest.get('rows',[])
         with lock:
-            if rows and 'recovery/diagnostic-43-1' not in state['sent'] and 'recovery/diagnostic-43-1' not in state['pending'] and 'recovery/diagnostic-43-1' not in state.get('failed',{}):
-                put('recovery/diagnostic-43-1','ATLAS · TEK SEFERLİK SİSTEM TESTİ\nOtomatik planlayıcı ve Telegram teslimat yolu testi.\nGüncel derin aday: '+str(len(radar.rank(rows,now)))+' · Geniş radar: '+str(radar.latest.get('count',0))+'\nBu bir piyasa fırsatı veya işlem sinyali değildir.',priority=0)
             refresh_growth(rows,now)
-            catalyst_alert(rows,d,now)
-            changed=queue_research(rows,d,now)
+            changed=False
             # Research notifications are not entry authorisations.
             with radar.scan_lock:
                 stamp,pool=radar.universe
@@ -789,8 +605,6 @@ def run(status):
                 if not candles:candles=d.get('GateREST',{}).get(sym+'5',{}).get('candles')
                 put(uid,text,rich=True,priority=0,signal=signal,candles=candles)
                 changed=True
-            technical_alert(rows,d,now)
-            observation_alert(rows,d,now)
             for url,text in atlas_tracking.news(stories,now):
                 if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(will list|trading starts|launches perpetual)\b',text,re.I) and not atlas_global.identify(text):
                     put('verified-news/gate/'+url.split('/')[-1],text,priority=1)
