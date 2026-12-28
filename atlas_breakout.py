@@ -11,6 +11,11 @@ FOCUS=('BTC','ETH','XAU','XAG')
 COOLDOWN=1800
 
 def permitted(key):
+    # Quarantine automatic altcoin SHORT scenarios until a directional live audit.
+    # Keep PROP, historical PAPER outcomes and explicit user analysis available.
+    parts=key.split('/')
+    if len(parts)==4 and parts[0]=='confirmed-break' and parts[2]=='-1':
+        return False
     if key.startswith('research/'):
         return key.startswith(('research/agent/','research/major/','research/catalyst/'))
     return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/'))
@@ -118,6 +123,7 @@ def alerts(history,d,rows,now):
             fs=st.current(row.get('frames',{}),now)
             f15=fs.get('15m',{})
             side=result[0]
+            if side<0:continue  # automatic altcoin SHORT quarantine
             # No isolated 5m entry, and no chasing extremely extended RSI.
             if f15.get('trend')!=side or not 32<=f15.get('rsi',-1)<=72:continue
             if side<0 and (f15.get('bos')!=-1 and f15.get('retest')!=-1 or st.direction(fs)!=-1):continue
