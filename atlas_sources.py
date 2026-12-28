@@ -160,7 +160,17 @@ def cycle(health,update,now):
         ids=discovery.cg_targets()
         if ids:
             page=int(now//14400)%math.ceil(len(ids)/100)
-            jobs.append(('caps','coins/markets?vs_currency=usd&per_page=100&ids='+','.join(ids[100*page:100*page+100]),14400))
+            # Prioritize early-band candidates in the existing budgeted market-data request.
+            import atlas_agent
+            names=atlas_agent.mapped(now)
+            early=list(dict.fromkeys(names[z['symbol'][:-5]] for z in atlas_agent.candidates(now) if z['symbol'][:-5] in names))
+            rotated=ids[100*page:100*page+100]
+            chosen=list(dict.fromkeys(early[:40]+rotated))[:100]
+            jobs.append(('caps','coins/markets?vs_currency=usd&per_page=100&ids='+','.join(chosen),max(1800,interval)))
+            target=atlas_agent.profile_target(now)
+            if target and spare>math.ceil(horizon/supply_period)+math.ceil(horizon/3600)+100:
+                symbol,cid=target
+                jobs.append(('profile','coins/'+cid+'?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false',max(900,interval)))
     if spare>math.ceil(horizon/supply_period)+math.ceil(horizon/3600)+50:
         jobs.append(('trending','search/trending',3600))
     for name,endpoint,period in jobs:
@@ -174,7 +184,10 @@ def cycle(health,update,now):
         try:
             payload=fetch(endpoint)
             checked=time.time()
-            if name=='catalog':discovery.cg_catalog(payload)
+            if name=='profile':
+                atlas_agent.attempts['cg',cid]=checked
+                atlas_agent.store_profile(cid,payload,checked)
+            elif name=='catalog':discovery.cg_catalog(payload)
             elif name=='caps':discovery.cg_caps(payload,checked)
             elif name=='trending':
                 items={entry['item']['id']:dict(name=entry['item'].get('name')) for entry in payload.get('coins',[])[:20] if isinstance(entry.get('item',{}).get('id'),str)}
