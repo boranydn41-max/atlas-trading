@@ -16,11 +16,20 @@ def candidates(now):
     return a.early_band(pool,stamp,now,active)
 
 def research_candidates(now):
-    # Research persists after a coin leaves the early band; entry gating does not.
-    import atlas_cohort
+    # Current early band first, then accelerating pre-band candidates and retained cohort.
+    # Prefetch is research only; it never changes the automatic report/entry gate.
+    import atlas_cohort,atlas_radar as r,atlas_research_alerts as a
     current=candidates(now)
     seen={z['symbol'] for z in current}
-    return current+[z for z in atlas_cohort.active(now) if z['symbol'] not in seen]
+    with r.scan_lock:
+        stamp,pool=r.universe
+        ct,active=r.contract_index
+    pre=[]
+    if 0<=now-ct<150:
+        pre=[dict(z,prefetch=True) for z in a.early_band(pool,stamp,now,active,minimum=0,maximum=10)
+             if z['day']<10 and z['liquid'] and z['acceleration'] and z['symbol'] not in seen][:6]
+    seen.update(z['symbol'] for z in pre)
+    return current+pre+[z for z in atlas_cohort.active(now) if z['symbol'] not in seen]
 
 def mapped(now):
     import atlas_social,atlas_discovery
