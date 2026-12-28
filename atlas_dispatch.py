@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /yardim'
 
 
 def urgent_research(card,previous,now):
@@ -329,7 +329,21 @@ def run(status):
                     jobs.put_nowait((key,cmd,arg))
                 continue
             now=time.time()
-            if cmd=='/bildirim':
+            if cmd=='/ajan':
+                import atlas_llm
+                info=status.get('llmAgent',{}).copy()
+                a=status.get('agentResearch',{})
+                detail=['🧠 ATLAS · WEB ARAŞTIRMA AJANI',
+                    'Mod: '+atlas_llm.mode(),
+                    'Model: '+atlas_llm.MODEL,
+                    'Son 24s kayıtlı API istekleri: '+str(info.get('used24h','henüz okunmadı'))+'/'+str(atlas_llm.limit()),
+                    'Sonuç: '+str(info.get('lastResult','henüz doğrulanmadı')),
+                    'Son hata: '+str(info.get('error','kayıt yok')),
+                    'Erken bant / kimlik eşleşmesi: '+str(a.get('band',0))+'/'+str(a.get('mapped',0)),
+                    'Kuyruk: '+str(info.get('queued',0)),
+                    'LLM yoksa kurallı araştırma ayrı etiketlenir. Gerçek emir yok.']
+                send_pages(key,ui.esc('\n'.join(detail)))
+            elif cmd=='/bildirim':
                 with lock:
                     auto=lambda k:not k.startswith(('cmd/','part/cmd/'))
                     receipts=[z for z in state.get('receipts',[]) if auto(z['key'])]
@@ -760,7 +774,7 @@ def run(status):
                 else:audit(state,key,msg,now)
         import atlas_global
         atlas_global.drain(put,now)
-        import atlas_agent,atlas_catalyst,atlas_discovery,atlas_social
+        import atlas_agent,atlas_catalyst,atlas_discovery,atlas_social,atlas_llm
         candidates=atlas_agent.candidates(now)
         for z in candidates:
             radar.tracking[z['symbol']]=max(radar.tracking.get(z['symbol'],0),now+120)
@@ -778,11 +792,24 @@ def run(status):
                 if not row:continue
                 ctx=atlas_agent.context(symbol,now)
                 news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
-                text=atlas_agent.report(row,z,now,ctx,news,atlas_social.context(symbol,now))
-                if not text:continue
-                completed+=1
                 if now-delivered.get(symbol,0)<3600:continue
-                key=f"research/agent/{symbol}/{row['bar']}"
+                if atlas_llm.mode()=='enabled':
+                    if not 0<=now-row.get('checked',0)<90:continue
+                    packet=atlas_llm.packet(symbol,now,row.get('frames',{}),row.get('micro',{}),ctx,z,official=news,social=atlas_social.context(symbol,now))
+                    if not atlas_llm.early_ready(packet,z):continue
+                    result=atlas_llm.get(symbol,now)
+                    if not result or result['payload']['kind']!='early' or result['payload'].get('coingecko_id')!=packet.get('coingecko_id'):
+                        atlas_llm.offer(packet,now)
+                        continue
+                    # Recheck live market evidence before delivery; never label old results as current.
+                    text=atlas_llm.render(result)
+                    key=f"research/agent/llm/{symbol}/{int(result['created'])}"
+                else:
+                    text=atlas_agent.report(row,z,now,ctx,news,atlas_social.context(symbol,now))
+                    if not text:continue
+                    text=text.replace('ARAŞTIRILMIŞ ERKEN MOMENTUM','KURAL TABANLI ERKEN ARAŞTIRMA',1)
+                    key=f"research/agent/{symbol}/{row['bar']}"
+                completed+=1
                 put(key,text,rich=True,priority=1)
                 if key in state['pending'] or key in state['sent']:delivered[symbol]=now
                 save()
@@ -823,6 +850,22 @@ def run(status):
             import atlas_major
             for uid,text in atlas_major.observations(d,now):
                 put(uid,text,rich=True,priority=1)
+                if atlas_llm.mode()!='enabled':continue
+                symbol=uid.split('/')[2]
+                if symbol.endswith('_USDT'):
+                    rest=d.get('GateREST',{})
+                    frames={label:rest.get(symbol+str(n),{}) for n,label in ((5,'5m'),(15,'15m'),(60,'1h'),(240,'4h'),(1440,'1d'))}
+                    packet=atlas_llm.packet(symbol,now,frames,{}, {},{},kind='major')
+                else:
+                    frame=d.get('status',{}).get('majorFX',{}).get(symbol,{})
+                    packet=atlas_llm.packet(symbol,now,{'15m':frame},{},{},{},kind='major')
+                    packet['market_note']='Close-only FX feed; no broker OHLC or volume.'
+                packet['event']=uid
+                result=atlas_llm.get(symbol,now)
+                if result and result['payload'].get('event')==uid:
+                    put('research/agent/llm/major/'+symbol+'/'+str(int(result['created'])),atlas_llm.render(result),rich=True,priority=1)
+                elif not result:
+                    atlas_llm.offer(packet,now)
             for uid,text in breaks.alerts(history,d,rows,now):
                 signal=next(v for v in history.values() if v.get('uid')==uid)
                 sym=signal['symbol']

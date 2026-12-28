@@ -67,3 +67,28 @@ python atlas_validation.py /data/runtime/validation.sqlite
 ### Dağıtım kontrolü
 
 Bu sürümün geliştirme ortamında BTC, ETH ve ICP GitHub Atom akışları okunabildi. Diğer 24 adres ağ geçidinde HTTP 403 döndürdü. Bu sonuç yayıncıların Northflank üzerinde erişilemez olduğunu göstermez. Canlı dağıtımdan sonra /haber ile her kaynağı kontrol edin. Yeni sürümün GitHub deployment kaydı, Northflank sayaçları, gerçek Telegram fotoğraf teslimatı ve yüklü çalışma ölçümleri ayrı doğrulanmalıdır.
+
+
+## Atlas 5.0 — isteğe bağlı web araştırma ajanı
+
+Varsayılan mod ücretsiz kaynaklara dayalı kurallı araştırmadır; LLM çağrısı yapılmaz.
+OpenAI Responses API ile gerçek web araması ve muhakeme katmanı eklenmiştir.
+Bu özellik ChatGPT Plus aboneliğinden ayrı API erişimi ve faturalandırma gerektirir.
+
+Northflank **Runtime secrets** (yalnız kullanıcının maliyet onayı ile):
+- OPENAI_API_KEY: ayrı proje anahtarı; GitHub, mesaj veya loglara yazılmaz.
+- ATLAS_LLM_ENABLED=1: açıkça etkinleştirir. Yoksa hiçbir ücretli model çağrısı yapılmaz.
+- ATLAS_LLM_DAILY_REQUESTS=12: kayan 24 saatte varsayılan 12 istek, üst sınır 48.
+  Her istek en fazla 3 web aracı çağrısı ve 1800 çıktı tokeni ister.
+  Bu istek sınırıdır; kesin USD maliyet sınırı değildir. API proje bütçesini ayrıca kontrol edin.
+  Kalıcı /data diski yeniden dağıtımda sayaçların korunması için gereklidir.
+
+Model: gpt-5.4-mini. Yalnızca doğrulanmış coin kimliği, güncel kamusal fiyat/teknik
+verileri ve izinli haber/sosyal özetleri modele verilir; hesap/pozisyon/anahtar
+verisi gönderilmez. Model gerçek web araması tamamlamalı ve alıntı sağlamalıdır.
+Boş, ELE, eksik, hatalı veya eskimiş sonuçlar otomatik rapor olmaz.
+15m+ majör uyarıları ve risk kontrollü PAPER senaryoları ayrı kalır.
+X/Reddit'in tamamına erişim, her pump'ın tespiti ve strateji getirisi garanti değildir.
+
+Telegram /ajan ile mod, son sonuç/hata, araştırma kapsamı ve istek sayısı kontrol edilir.
+Web araştırma raporu ile kurallı rapor farklı başlık taşır. Gerçek emir gönderilmez.
