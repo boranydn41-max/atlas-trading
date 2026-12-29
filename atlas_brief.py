@@ -82,6 +82,12 @@ def note(now):
     return '\n'.join(lines), changes
 
 
+def brief_ready(now,d):
+    import atlas_outlook
+    minute=local(now).minute
+    return 2<=minute<10 and (atlas_outlook.complete(d,now) or minute>=7)
+
+
 def tick(now, d, put):
     global last_check
     if now-last_check < 10:
@@ -99,7 +105,7 @@ def tick(now, d, put):
     text, changes = note(now)
     if stamp.hour == 21 and stamp.minute < 10:
         put(f'research/agent/market/agenda/{stamp:%Y%m%d}', agenda(now), priority=1)
-    if stamp.minute < 5 and prices:
+    if prices and brief_ready(now,d):
         import atlas_outlook
         if (d or {}).get('GateREST'):
             text += '\n\n'+atlas_outlook.dashboard(d,now)
