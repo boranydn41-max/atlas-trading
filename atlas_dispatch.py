@@ -908,7 +908,7 @@ def run(status):
         last=now
         d=tg.snapshot(now)
         with lock:
-            for key,msg in incidents(status,d,started,now,state.setdefault('health33',{})):
+            for key,msg in incident_messages(status,d,started,now,state.setdefault('health33',{})):
                 if key.startswith(('critical/','recovery/')):put(key,msg,priority=0)
                 else:audit(state,key,msg,now)
         import atlas_global
@@ -1102,6 +1102,26 @@ def incidents(status,d,started,now,history):
         if now-since>=90 and not rec.get('active'):
             rec['active']=True
             yield f'critical/{code}/{int(now)}','Atlas PAPER · Veri kesintisi · '+code
+
+def incident_messages(status,d,started,now,history):
+    """One infrastructure incident summary per transition, not one message per feed."""
+    groups={'critical':[],'recovery':[]}
+    for key,msg in incidents(status,d,started,now,history):
+        kind,code,_=key.split('/',2)
+        groups[kind].append(code)
+    labels={'snapshot':'bot veri özeti','gate':'Gate REST taraması','deep':'derin tarama',
+            'Gate-partial':'Gate REST eksik yanıt','contracts':'kontrat listesi',
+            'WS-spot':'spot canlı akış','WS-future':'vadeli canlı akış'}
+    for kind,codes in groups.items():
+        if not codes:continue
+        text='Atlas · '+('Veri kaynağı kesintisi' if kind=='critical' else 'Veri akışı düzeldi')
+        text+='\n'+', '.join(labels.get(code,code) for code in codes)
+        if kind=='critical':
+            errors=status.get('apiFailures',{})
+            if errors:text+='\nREST: '+str(errors)[:220]
+            text+='\nEksik veriyle işlem teyidi üretilmez. /durum ile kontrol.'
+        yield f"{kind}/{'-'.join(sorted(codes))}/{int(now)}",text
+
 
 def audit(state,key,text,now):
     state['internalWatch']=(state.get('internalWatch',[])+[dict(key=key,text=text,t=now)])[-200:]
