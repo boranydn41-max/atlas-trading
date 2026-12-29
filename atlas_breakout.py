@@ -17,7 +17,7 @@ def permitted(key):
     if len(parts)==4 and parts[0]=='confirmed-break' and parts[2]=='-1':
         return False
     if key.startswith('research/'):
-        return key.startswith(('research/agent/','research/major/','research/catalyst/'))
+        return key.startswith(('research/agent/','research/major/','research/catalyst/','research/omo/'))
     return key!='critical/probe33' and key.startswith(('cmd/','part/cmd/','confirmed-break/','critical/','verified-news/','outcome/','invalidated/','recovery/'))
 
 def crossed(f,one):
