@@ -66,4 +66,52 @@ class RadarTests(unittest.TestCase):
         rest['XAU_USDT60']['ema']=[99.,101.]
         self.assertIsNone(omo.watch(rest,'XAU',now))
 
+class AlertDeliveryTests(unittest.TestCase):
+    def test_omo_policy(self):
+        import ast
+        tree=ast.parse(Path('atlas_breakout.py').read_text(encoding='utf-8-sig'))
+        fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='permitted')
+        namespace={}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'policy','exec'),namespace)
+        allow=namespace['permitted']
+        self.assertTrue(allow('research/omo/XAU/retest/123/1'))
+        self.assertTrue(allow('research/omo/XAU/retest/123/1/tp2'))
+        self.assertFalse(allow('research/unapproved/XAU'))
+        self.assertFalse(allow('confirmed-break/ALT_USDT/-1/123'))
+
+    def test_health_distinguishes_queue_from_delivery(self):
+        import time
+        radar.HEALTH.clear()
+        try:
+            radar.mark_health('Telegram','queue checked')
+            self.assertIn('Bu oturumda duyuru teslimatı yok',radar.health_report(time.time()))
+            radar.mark_health('Telegram','queue checked',event='test',delivered=time.time())
+            self.assertIn('Son teslim:',radar.health_report(time.time()))
+        finally:radar.HEALTH.clear()
+
+    def test_omo_reference_followups_require_delivery_and_fresh_quote(self):
+        now=int(datetime(2026,12,29,14,10,tzinfo=timezone.utc).timestamp())
+        d={'GateREST':{'XAU_USDT15':dict(t=now-600,bos=1,resistance=100.,c=100.8,atr=1.),
+                      'XAU_USDT60':dict(t=now-600,ema=[101.,99.],warm=60),
+                      'XAU_USDT5':dict(t=now,candles=[(now-300,100.1,101.,99.9,100.8,10.)])}}
+        uid,text=next((u,t) for u,t in omo.observations(d,now) if '/retest/' in u)
+        self.assertIn('TP3:',text)
+        self.assertIn('SL:',text)
+        book={}
+        self.assertTrue(omo.register(book,uid,d,now))
+        plan=book[uid]
+        dist=abs(plan['reference']-plan['stop'])
+        d['GateWS']={'XAU_USDT':dict(book_ticker=now+2,bid=plan['reference']+2*dist+.001)}
+        self.assertEqual(list(omo.followups(book,{},d,now+2)),[])
+        self.assertEqual(list(omo.followups(book,{uid:now+3},d,now+3)),[])
+        d['GateWS']['XAU_USDT']['book_ticker']=now+4
+        result=list(omo.followups(book,{uid:now+3},d,now+4))
+        self.assertEqual(result[0][0],uid+'/tp2')
+        self.assertEqual(list(omo.followups(book,{uid:now+3},d,now+4)),[])
+        d['GateWS']['XAU_USDT']=dict(book_ticker=now+5,bid=plan['target']+.01)
+        self.assertEqual(list(omo.followups(book,{uid:now+3},d,now+20)),[])
+        d['GateWS']['XAU_USDT']['book_ticker']=now+21
+        self.assertEqual(list(omo.followups(book,{uid:now+3},d,now+21))[0][0],uid+'/tp3')
+        self.assertNotIn(uid,book)
+
 if __name__=='__main__':unittest.main()
