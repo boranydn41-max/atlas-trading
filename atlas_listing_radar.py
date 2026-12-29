@@ -12,6 +12,7 @@ TR = timezone(timedelta(hours=3))
 MAX_AGE = 900
 BITHUMB_URL = 'https://api.bithumb.com/v1/notices?count=20'
 UPBIT_URL = 'wss://api.upbit.com/websocket/v1/private'
+BYBIT_URL = 'https://api.bybit.com/v5/announcements/index?locale=en-US&limit=20'
 
 
 def stamp(value):
@@ -22,39 +23,76 @@ def stamp(value):
 def trusted(source, url):
     try:
         u = urlsplit(url)
-        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}}
+        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}}
         return (u.scheme == 'https' and u.hostname in hosts[source] and not u.username
                 and u.port in (None, 443) and len(url) <= 400
                 and not any(c.isspace() for c in url)
-                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/')))
+                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/') if source == 'Bithumb' else u.path.startswith('/en-US/article/')))
     except (ValueError, TypeError, KeyError):
         return False
+
+
+def opening_time(body, revised):
+    """Only explicit Korean trading-start lines with date and clock; never guess from publish time."""
+    if not isinstance(body,str): return None
+    found=set()
+    for line in body[:30000].splitlines():
+        if not re.search(r'거래\s*지원\s*(?:개시|시작)|거래\s*(?:개시|시작)',line): continue
+        if re.search(r'미정|추후|별도\s*공지|예정\s*없',line): continue
+        dates=re.findall(r'(?:(20\d{2})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일',line)
+        clocks=re.findall(r'(?:(오전|오후)\s*)?(\d{1,2})\s*(?:시(?:\s*(\d{1,2})\s*분)?|:\s*(\d{2}))',line)
+        if len(dates)!=1 or len(clocks)!=1: continue
+        y,m,d=dates[0]; ap,h,mi1,mi2=clocks[0]; h=int(h)
+        if ap:
+            if not 1<=h<=12: continue
+            h=h%12+(12 if ap=='오후' else 0)
+        base=datetime.fromtimestamp(revised,KST)
+        # An omitted year is only accepted within 30 days of the official notice.
+        for year in ([int(y)] if y else [base.year-1,base.year,base.year+1]):
+            try: ts=int(datetime(year,int(m),int(d),h,int(mi1 or mi2 or 0),tzinfo=KST).timestamp())
+            except ValueError: continue
+            if -86400<=ts-revised<=30*86400: found.add(ts)
+    return next(iter(found)) if len(found)==1 else None
 
 
 def normalize(source, row, now):
     """Return a fresh, listing-related official event or None; never infer an opening time."""
     try:
         title = ' '.join(row['title'].split())[:500]
-        if not title or re.search(r'거래\s*지원\s*종료|상장\s*폐지|거래\s*유의|에어드랍|에어드롭|이벤트|delist', title, re.I):
+        if not title or re.search(r'에어드랍|에어드롭|이벤트', title, re.I):
             return None
+        kind='listing'
         if source == 'Upbit':
             if row.get('type') != 'announcement' or row.get('category') != 'trade':
                 return None
             if row.get('event_type') not in ('CREATED', 'UPDATED'):
                 return None
-            if not re.search(r'신규\s*거래\s*지원|거래\s*지원\s*개시|마켓\s*추가|신규\s*상장', title):
+            if re.search(r'거래\s*지원\s*종료|상장\s*폐지',title): kind='delist'
+            elif re.search(r'거래\s*유의',title): kind='warning'
+            elif not re.search(r'신규\s*거래\s*지원|거래\s*지원\s*개시|마켓\s*추가|신규\s*상장', title):
                 return None
             ident, url = str(row['uuid']), row['url']
             first, revised = stamp(row['first_listed_at']), stamp(row['listed_at'])
             updated = row['event_type'] == 'UPDATED'
         elif source == 'Bithumb':
-            if not isinstance(row.get('categories'), list) or '마켓추가' not in row['categories']:
-                return None
+            if not isinstance(row.get('categories'), list): return None
+            if re.search(r'거래\s*지원\s*종료|상장\s*폐지',title): kind='delist'
+            elif re.search(r'거래\s*유의',title): kind='warning'
+            elif not ('마켓추가' in row['categories'] or re.search(r'마켓\s*추가|신규\s*상장',title)): return None
             url = row['pc_url']
             ident = urlsplit(url).path
             first = stamp(row['published_at'])
             revised = max(first, stamp(row.get('modified_at') or row['published_at']))
-            updated = revised > first + 60
+            updated = revised > first
+        elif source == 'Bybit':
+            key=row['type']['key']
+            if key=='new_crypto': kind='listing'
+            elif key=='delistings' or re.search(r'\bdelist(?:ing|ed)?\b',title,re.I): kind='delist'
+            else: return None
+            url=row['url']; ident=urlsplit(url).path
+            # dateTimestamp is author-controlled and not a substitute for publishTime.
+            first=revised=int(row['publishTime'])//1000
+            updated=False
         else:
             return None
         if not ident or not trusted(source, url) or not -30 <= now-revised <= MAX_AGE:
@@ -62,18 +100,21 @@ def normalize(source, row, now):
         symbols = [s for s in dict.fromkeys(re.findall(r'\(([A-Z0-9]{2,15})\)', title)) if s not in ('KRW','BTC','USDT')]
         revision = hashlib.sha256(f'{revised}|{title}'.encode()).hexdigest()
         return dict(source=source, ident=ident, revision=revision, title=title, url=url,
-                    first=first, revised=revised, updated=updated, symbols=symbols)
+                    first=first, revised=revised, updated=updated, symbols=symbols, kind=kind,
+                    opening=opening_time(row.get('body'),revised) if source=='Upbit' and kind=='listing' else None)
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         return None
 
 
 def message(e):
-    label = 'LİSTELEME DUYURUSU GÜNCELLENDİ' if e['updated'] else 'YENİ LİSTELEME DUYURUSU'
+    label = {'listing':'LİSTELEME', 'delist':'İŞLEMDEN KALDIRMA', 'warning':'İŞLEM RİSKİ'}[e.get('kind','listing')]
+    label += ' · GÜNCELLEME' if e['updated'] else ' · YENİ DUYURU'
+    opening = ('İşlem başlangıcı: '+datetime.fromtimestamp(e['opening'],TR).strftime('%d.%m.%Y %H:%M TSİ')+' (duyuru metni)') if e.get('opening') else 'İşlem başlangıcı: resmî kaynakta kontrol et; otomatik doğrulanmadı.'
     when = datetime.fromtimestamp(e['revised'], TR).strftime('%d.%m %H:%M:%S TSİ')
     assets = ', '.join(e['symbols']) or 'Sembolü kaynakta kontrol et'
     return (f'🚨 ATLAS RADAR · {label}\nBorsa: {e["source"]}\nVarlık: {assets}\n'
             f'Duyuru zamanı: {when}\n{e["title"]}\n{e["url"]}\n'
-            'İşlem başlangıcı: resmî duyurudan kontrol et (otomatik doğrulanmadı).\n'
+            f'{opening}\n'
             'Haber uyarısıdır; teknik teyit veya işlem emri değildir.')
 
 
@@ -140,6 +181,27 @@ def bithumb(box, stop):
         stop.wait(delay)
 
 
+def bybit(box, stop):
+    from atlas_sources import NoRedirect
+    delay=30
+    previous=None
+    while not stop.is_set():
+        try:
+            req=Request(BYBIT_URL,headers={'Accept':'application/json','User-Agent':'AtlasListingRadar/1.0'})
+            with build_opener(NoRedirect).open(req,timeout=10) as res: raw=res.read(500001)
+            if len(raw)>500000: raise ValueError('response limit')
+            payload=json.loads(raw)
+            if payload.get('retCode')!=0: raise ValueError('provider error')
+            rows=payload['result']['list']
+            if not isinstance(rows,list): raise ValueError('schema')
+            for row in rows[:20]: ingest(box,'Bybit',row)
+            status,delay='response parsed',30
+        except Exception as exc:
+            status,delay=error_label(exc),min(300,max(60,delay*2))
+        if status!=previous: print('ATLAS LISTING | Bybit | '+status,flush=True); previous=status
+        stop.wait(delay)
+
+
 def upbit(box, stop, access, secret):
     import websocket
     delay = 10
@@ -147,13 +209,16 @@ def upbit(box, stop, access, secret):
         ws = None
         try:
             ws = websocket.create_connection(UPBIT_URL,header=['Authorization: Bearer '+jwt(access,secret)],timeout=20,redirect_limit=0)
-            ws.send(json.dumps([{'ticket':str(uuid.uuid4())},{'type':'announcement','categories':['trade'],'include_body':False},{'format':'DEFAULT'}]))
+            ws.send(json.dumps([{'ticket':str(uuid.uuid4())},{'type':'announcement','categories':['trade'],'include_body':True},{'format':'DEFAULT'}]))
             print('ATLAS LISTING | Upbit | connected, awaiting events',flush=True)
             while not stop.is_set():
-                raw = ws.recv()
+                try: raw = ws.recv()
+                except websocket.WebSocketTimeoutException:
+                    ws.ping(); continue
                 if not raw or len(raw)>500000: raise ValueError('empty or oversized message')
                 row = json.loads(raw)
                 if not isinstance(row,dict) or 'error' in row: raise ValueError('subscription error')
+                if row.get('status')=='UP': continue
                 delay = 10
                 ingest(box,'Upbit',row)
         except Exception as exc:
@@ -187,7 +252,7 @@ def start(stop):
     token, chat = os.getenv('ATLAS_TG_TOKEN',''), os.getenv('ATLAS_TG_CHAT','')
     if not token or not chat.isdecimal(): return []
     box = Outbox(Path('runtime')/'listing_radar.sqlite')
-    jobs=[(bithumb,(box,stop)),(sender,(box,stop,token,chat))]
+    jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(sender,(box,stop,token,chat))]
     access,secret=os.getenv('ATLAS_UPBIT_ACCESS_KEY',''),os.getenv('ATLAS_UPBIT_SECRET_KEY','')
     if access and secret: jobs.append((upbit,(box,stop,access,secret)))
     else: print('ATLAS LISTING | Upbit | credentials not configured',flush=True)
