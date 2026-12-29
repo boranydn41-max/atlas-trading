@@ -91,15 +91,22 @@ def profile(d,db,now):
     return out
 
 def summary(p):
-    lines=[f"PROP PAPER · {p['usd']:.2f} USD · Atlas sanal defteri; Maven bakiyesi değildir",omo_reference_text(),'Seans (UTC) '+', '.join(p['sessionUTC'])]
+    lines=['🎯 ATLAS | MAVEN OMO 2-STEP','━━━━━━━━━━━━━━',
+           f"💼 PAPER: {p['usd']:.2f} USD | Maven gerçek bakiye değil",
+           'Risk planı: $5/işlem · $10/gün · $30/hafta',
+           'Faz 1: +$120 · Faz 2: +$160 · M2: %2',
+           '📊 '+', '.join(p['sessionUTC'])]
     for a,row in p['markets'].items():
-        lines.append(f"{a} · {row['source']} · {row['status']} · {row.get('price','—')} · BOS {row.get('bos','—')} · Gate senaryo kaldıracı {row.get('target','—')}x")
-        if len(row['reasons'])>1:lines.append(' · '.join(row['reasons'][1:]))
-    for k in ('FRED:DGS2','FRED:DGS10','FRED:DFII10','FRED:DFEDTARU'):
-        x=p['macro'][k]
-        if isinstance(x,dict):lines.append(f"{k} {x.get('value')} ({x.get('date')})")
-    lines.append('DXY '+str((p['macro']['DXY'] or [0,'eksik'])[1]))
-    lines.extend(str(e[1]) for e in p['calendar'][:3])
+        price=row.get('price')
+        label=f'{price:.8g}' if isinstance(price,(float,int)) else '—'
+        reason=row.get('reasons',[])[1:]
+        if row.get('status')=='STALE':status='⚪ Veri eksik/eski'
+        elif row.get('gateOnlyScenario'):status='🟡 Gate araştırması'
+        else:status='👀 Teyit bekleniyor'
+        lines.append(f"{a} | {label} | {status}")
+        if reason:lines.append('  '+reason[0])
+    lines.append('Gate vekil fiyatları · FX kapanış verisi sınırlı.')
+    lines.append('Gerçek broker kotasyonu ve hesap koşulları teyitsiz.')
     return '\n'.join(lines)
 
 def worker(status):
