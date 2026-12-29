@@ -355,7 +355,7 @@ def run(status):
                 continue
             now=time.time()
             if cmd=='/ajan':
-                import atlas_llm,atlas_gemini
+                import atlas_llm,atlas_gemini,atlas_tavily
                 info=status.get('llmAgent',{}).copy()
                 a=status.get('agentResearch',{})
                 cohort=status.get('researchCohort',{})
@@ -365,7 +365,13 @@ def run(status):
                     receipts=[x for x in state.get('receipts',[]) if x.get('key','').startswith('research/agent/')]
                 detail=['🧠 ATLAS · WEB ARAŞTIRMA AJANI',
                     'Sürüm: '+str(snapshot.get('build','snapshot yok')),
-                    'Gemini sohbet: '+atlas_gemini.mode()+' · '+atlas_gemini.MODEL,
+                    'AI sohbet: '+atlas_gemini.mode()+' · '+atlas_gemini.provider(),
+                    'Son başarılı model: '+str(atlas_gemini.provider_health.get('lastProvider','yok')),
+                    'Groq hata: '+str(atlas_gemini.provider_health.get('groqError') or 'yok'),
+                    'Tavily: '+('yapılandırıldı' if atlas_tavily.enabled() else 'kapalı'),
+                    'Tavily son başarılı arama: '+str(atlas_tavily.health.get('lastSymbol','yok'))+' · '+str(atlas_tavily.health.get('lastCount',0))+' kaynak',
+                    'Tavily hata: '+str(atlas_tavily.health.get('error') or 'yok'),
+                    'Tavily kota (24s/31g): '+str(atlas_tavily.health.get('used24h',0))+'/28 · '+str(atlas_tavily.health.get('used31d',0))+'/900',
                     'Gemini son hata: '+str(status.get('geminiChat',{}).get('error') or 'yok'),
                     'Gemini son 24s istek: '+str(status.get('geminiChat',{}).get('used24h','henüz yok'))+'/'+str(atlas_gemini.limit()),
                     'Mod: '+atlas_llm.mode(),
@@ -456,11 +462,11 @@ def run(status):
                 with lock:
                     state['geminiMemory']=dict(turns=turns,symbols=selected)
                     save()
-            put(key,'🧠 ATLAS AI · Gemini\n'+text,priority=1)
+            put(key,'🧠 ATLAS AI · '+str(info.get('provider') or 'Durum')+'\n'+text,priority=1)
         except Exception as exc:
             code=getattr(exc,'code',None)
             status.setdefault('geminiChat',{})['error']=code or type(exc).__name__
-            put(key,'Gemini yanıtı alınamadı. /ajan ile hata koduna bakabilirsin. Piyasa taraması devam ediyor.',priority=1)
+            put(key,'Yapay zekâ yanıtı alınamadı. /ajan ile hata koduna bakabilirsin. Piyasa taraması devam ediyor.',priority=1)
         finally:
             with lock:
                 state.get('requests',{}).pop(key,None)
@@ -943,8 +949,8 @@ def run(status):
                     if atlas_gemini.auto_enabled():
                         model_text=atlas_gemini.auto_get(symbol,row['bar'],now)
                         if model_text:
-                            text=text.replace('KURAL TABANLI ERKEN ARAŞTIRMA','ATLAS + GEMINI ERKEN ARAŞTIRMA',1)
-                            text+='\n\n<b>Gemini yorumu (toplanan veriler, canlı web araması değil)</b>\n'+ui.esc(model_text)
+                            text=text.replace('KURAL TABANLI ERKEN ARAŞTIRMA','ATLAS + AI ERKEN ARAŞTIRMA',1)
+                            text+='\n\n<b>AI yorumu (toplanan veriler ve varsa Tavily arama özetleri)</b>\n'+ui.esc(model_text)
                         else:
                             public=atlas_llm.packet(symbol,now,row.get('frames',{}),row.get('micro',{}),ctx,z,official=news,social=atlas_social.context(symbol,now))
                             if atlas_gemini.auto_offer(auto_chats,symbol,row['bar'],public,now) or atlas_gemini.auto_waiting(symbol,now):

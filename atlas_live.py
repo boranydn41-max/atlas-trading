@@ -6,8 +6,8 @@ import atlas_radar as radar, atlas_telegram
 import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
-VERSION='5.2'
-BUILD='intelligence-5.2-gemini'
+VERSION='5.3'
+BUILD='intelligence-5.3-web'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
@@ -404,6 +404,8 @@ def main():
     import atlas_cohort
     spawn(service,'atlas_cohort',atlas_cohort.worker,status)
     spawn(service,'atlas_agent',atlas_agent.worker,status)
+    import atlas_tavily
+    spawn(service,'atlas_tavily',atlas_tavily.worker,status)
     import atlas_llm
     spawn(service,'atlas_llm',atlas_llm.worker,status)
     spawn(service,'atlas_analysis',atlas_analysis.serve)

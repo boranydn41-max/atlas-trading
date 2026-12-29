@@ -134,8 +134,11 @@ def context(symbol,now):
     if not cid:return {}
     p=profiles.get(cid,{})
     n=media.get(cid,{})
+    import atlas_tavily
+    web=atlas_tavily.get(symbol,now)
+    if web.get('identity')!=cid:web={}
     return dict(id=cid,profile=p if 0<=now-p.get('checked',0)<3600 else {},
-        media=n if 0<=now-n.get('t',0)<600 else {})
+        media=n if 0<=now-n.get('t',0)<600 else {},web=web)
 
 
 def report(row,z,now,context_data,official=(),social=None):
@@ -160,14 +163,15 @@ def report(row,z,now,context_data,official=(),social=None):
     media_context=context_data.get('media') or {}
     news=media_context.get('items') or []
     searched=bool(media_context.get('ok') and 0<=now-media_context.get('t',0)<600)
+    web=verified_search(context_data,now)
     project=bool(p.get('description') or p.get('categories'))
     has_cap=number(cap.get('market_cap')) and cap['market_cap']>0
     if not (project or has_cap or official or news):return
     # A high-evidence market observation need not await an external news provider.
     # The message explicitly separates incomplete news research from verified fundamentals.
-    if not (searched or official or strong_preliminary(row,z,now,context_data)):return
+    if not (searched or official or web or strong_preliminary(row,z,now,context_data)):return
     name=escape(row['symbol'].replace('_','/'))
-    label='ARAŞTIRILMIŞ ERKEN MOMENTUM' if searched or official else 'ERKEN MOMENTUM · HABER TEYİTSİZ'
+    label='ARAŞTIRILMIŞ ERKEN MOMENTUM' if searched or official or web else 'ERKEN MOMENTUM · HABER TEYİTSİZ'
     lines=['⚡ <b>ATLAS · '+label+'</b>',f'<b>{name} · 24s +%{z["day"]:.2f}</b>',
         '━━━━━━━━━━━━━━━','<b>📊 Teknik ve emir akışı</b>',
         f'Fiyat {z["price"]:.8g} · 5m göreli hacim {f["rv"]:.2f}×',
@@ -197,7 +201,11 @@ def report(row,z,now,context_data,official=(),social=None):
     import atlas_social_identity
     lines.extend(escape(v) for v in atlas_social_identity.lines(row['symbol'],p,social))
     if searched:lines.append('GDELT: son 24 saat proje adıyla tarandı; eşleşen başlık '+str(len(news))+'.')
-    elif not official:lines.append('Haber taraması tamamlanmadı veya kaynak erişilemedi. Bu rapor bir haber teyidi değildir.')
+    if web:
+        lines.append('Tavily: proje adına web araması yapıldı; sonuçlar bağımsız teyit değildir.')
+        for item in web.get('items',[])[:2]:
+            lines.append('Arama adayı: '+escape(item['title'][:120])+' · '+escape(item['url']))
+    elif not searched and not official:lines.append('Haber taraması tamamlanmadı veya kaynak erişilemedi. Bu rapor bir haber teyidi değildir.')
     if not official and not news:lines.append('Yükselişin nedeni henüz doğrulanmadı; proje verisi katalizör değildir.')
     lines.append('Araştırma gözlemi · Giriş önerisi değil.')
     return '\n'.join(lines)
@@ -224,7 +232,7 @@ def gate_reason(row,z,now,context_data,official=()):
     news=media_context.get('items') or []
     if not (p.get('description') or p.get('categories') or (number(cap.get('market_cap')) and cap['market_cap']>0) or official or news):
         return 'fundamental_evidence_missing' if context_data.get('id') else 'verified_identity_missing'
-    if not (official or (media_context.get('ok') and 0<=now-media_context.get('t',0)<600) or strong_preliminary(row,z,now,context_data)):return 'news_search_not_completed'
+    if not (official or (media_context.get('ok') and 0<=now-media_context.get('t',0)<600) or verified_search(context_data,now) or strong_preliminary(row,z,now,context_data)):return 'news_search_not_completed'
     return ''
 
 def strong_preliminary(row,z,now,context_data):
@@ -242,3 +250,9 @@ def strong_preliminary(row,z,now,context_data):
         and number(h.get('rsi')) and 50<=h['rsi']<=78 and h.get('adx',0)>=20
         and x.get('samples',0)>=20 and x.get('cvd',0)>0
         and 0<=now-x.get('spotTime',0)<90 and number(x.get('spotDelta')) and x['spotDelta']>0)
+
+def verified_search(context_data,now):
+    """Only a completed search for the current verified identity, not a ticker-only match."""
+    w=context_data.get('web') or {}
+    cid=context_data.get('id')
+    return w if cid and w.get('identity')==cid and w.get('ok') and 0<=now-w.get('t',0)<900 else {}
