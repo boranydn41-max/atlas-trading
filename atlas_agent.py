@@ -163,10 +163,12 @@ def report(row,z,now,context_data,official=(),social=None):
     project=bool(p.get('description') or p.get('categories'))
     has_cap=number(cap.get('market_cap')) and cap['market_cap']>0
     if not (project or has_cap or official or news):return
-    # A market-cap number alone is not a completed news investigation.
-    if not (searched or official):return
+    # A high-evidence market observation need not await an external news provider.
+    # The message explicitly separates incomplete news research from verified fundamentals.
+    if not (searched or official or strong_preliminary(row,z,now,context_data)):return
     name=escape(row['symbol'].replace('_','/'))
-    lines=['⚡ <b>ATLAS · ARAŞTIRILMIŞ ERKEN MOMENTUM</b>',f'<b>{name} · 24s +%{z["day"]:.2f}</b>',
+    label='ARAŞTIRILMIŞ ERKEN MOMENTUM' if searched or official else 'ERKEN MOMENTUM · HABER TEYİTSİZ'
+    lines=['⚡ <b>ATLAS · '+label+'</b>',f'<b>{name} · 24s +%{z["day"]:.2f}</b>',
         '━━━━━━━━━━━━━━━','<b>📊 Teknik ve emir akışı</b>',
         f'Fiyat {z["price"]:.8g} · 5m göreli hacim {f["rv"]:.2f}×',
         f'5m RSI {f["rsi"]:.1f} · 15m RSI {h["rsi"]:.1f} · ADX {h["adx"]:.1f}',
@@ -195,6 +197,7 @@ def report(row,z,now,context_data,official=(),social=None):
     import atlas_social_identity
     lines.extend(escape(v) for v in atlas_social_identity.lines(row['symbol'],p,social))
     if searched:lines.append('GDELT: son 24 saat proje adıyla tarandı; eşleşen başlık '+str(len(news))+'.')
+    elif not official:lines.append('Haber taraması tamamlanmadı veya kaynak erişilemedi. Bu rapor bir haber teyidi değildir.')
     if not official and not news:lines.append('Yükselişin nedeni henüz doğrulanmadı; proje verisi katalizör değildir.')
     lines.append('Araştırma gözlemi · Giriş önerisi değil.')
     return '\n'.join(lines)
@@ -221,5 +224,21 @@ def gate_reason(row,z,now,context_data,official=()):
     news=media_context.get('items') or []
     if not (p.get('description') or p.get('categories') or (number(cap.get('market_cap')) and cap['market_cap']>0) or official or news):
         return 'fundamental_evidence_missing' if context_data.get('id') else 'verified_identity_missing'
-    if not (official or (media_context.get('ok') and 0<=now-media_context.get('t',0)<600)):return 'news_search_not_completed'
+    if not (official or (media_context.get('ok') and 0<=now-media_context.get('t',0)<600) or strong_preliminary(row,z,now,context_data)):return 'news_search_not_completed'
     return ''
+
+def strong_preliminary(row,z,now,context_data):
+    """Only high-evidence observations with verified identity + real project/cap data."""
+    if not z.get('acceleration') or not context_data.get('id'):return False
+    f=(row.get('frames') or {}).get('5m') or {}
+    h=(row.get('frames') or {}).get('15m') or {}
+    x=row.get('micro') or {}
+    p=context_data.get('profile') or {}
+    cap=(row.get('fundamental') or {}).get('cap') or p.get('cap') or {}
+    def number(v):return isinstance(v,(int,float)) and math.isfinite(v)
+    project=bool(p.get('description') or p.get('categories'))
+    has_cap=number(cap.get('market_cap')) and cap['market_cap']>0 and 0<=now-cap.get('t',0)<3600
+    return bool((project or has_cap) and f.get('rv',0)>=2 and h.get('trend')==1
+        and number(h.get('rsi')) and 50<=h['rsi']<=78 and h.get('adx',0)>=20
+        and x.get('samples',0)>=20 and x.get('cvd',0)>0
+        and 0<=now-x.get('spotTime',0)<90 and number(x.get('spotDelta')) and x['spotDelta']>0)
