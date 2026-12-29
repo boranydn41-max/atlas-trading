@@ -38,7 +38,7 @@ def classify(item,pool,names,now):
     if listing:
         kind='Borsa kotasyon duyurusu'
         if re.search(r'\b(?:futures|perpetual|margin|options|new trading pair)\b',title,re.I):kind='Yeni ürün/çift (ilk spot listeleme değil)'
-    elif src in MEDIA and re.search(r'\b(?:partners? with|partnership|collaborat\w* with|signs? (?:an? )?(?:agreement|deal)|strategic investment|funding round|mainnet launch|mainnet upgrade|integration with)\b',title,re.I):
+    elif src in MEDIA and re.search(r'\b(?:partners? with|partnership|collaborat\w* with|signs? (?:an? )?(?:agreement|deal)|strategic investment|funding round|mainnet launch|mainnet upgrade|integration with|mergers?|merges? with|acquisitions?|acquires?|acquired by|token burns?|token unlocks?|security breaches?|exploits?|hacks?)\b',title,re.I):
         kind='Proje gelişmesi / basın haberi'
     else:return []
     matches=re.findall(r'\(([A-Z0-9]{2,15})\)|\b([A-Z0-9]{2,15})[/\-](?:USDT|USD|KRW)\b|\$([A-Z0-9]{2,15})\b',title)
