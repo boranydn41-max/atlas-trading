@@ -46,12 +46,26 @@ def observations(d,now):
             if not event and not impulse:continue
             side,level=event if event else (impulse[0],None)
             h=rest.get(sym+'60') or {}
-            upper=('1H ↑' if h.get('trend')==1 else '1H ↓' if h.get('trend')==-1 else '1H nötr') if fresh(h,60,now) else '1H veri eski'
+            g=rest.get(sym+'240') or {}
+            direction=lambda x,period: {1:'↑',-1:'↓',0:'nötr'}.get(x.get('trend'),'belirsiz') if fresh(x,period,now) else 'veri eski'
+            ht=h.get('trend') if fresh(h,60,now) else None
+            gt=g.get('trend') if fresh(g,240,now) else None
+            # Small countertrend breaks are not major events. Keep exceptional impulses,
+            # but label them as countertrend observations, not reversals.
+            counter=ht==-side or gt==-side
+            if n==15 and counter and not (impulse and impulse[0]==side and f['rv']>=3):continue
+            if n==15 and not counter and ht!=side and gt!=side and not impulse:continue
+            upper='1H '+direction(h,60)+' · 4H '+direction(g,240)
             label=('Yukarı yapı kırılımı' if side>0 else 'Aşağı yapı kırılımı') if event else ('Güçlü yükseliş' if side>0 else 'Güçlü düşüş')
+            if counter:label='Üst trende karşı güçlü tepki — dönüş teyitsiz'
+            elif ht==side and gt==side:label+=' — üst trend uyumlu'
+            else:label+=' — üst trend teyidi sınırlı'
             text=f"📡 <b>ATLAS · MAJÖR PİYASA</b>\n<b>{asset} · {n}m · {label}</b>\n━━━━━━━━━━━━━━━\n"
             text+=f"Fiyat {f['c']:.8g} · RSI {f['rsi']:.1f} · ADX {f['adx']:.1f}\nGöreli hacim {f['rv']:.2f}× · {upper}\n"
             if level is not None:text+=f"Kırılan seviye {level:.8g}\n"
             if impulse:text+=f"Mum gövdesi değişimi %{impulse[1]:+.2f}\n"
+            if (side>0 and f['rsi']>=70) or (side<0 and f['rsi']<=30):text+='Risk: RSI uç bölgede; yeni giriş teyidi değil.\\n'
+            if counter:text+='Risk: Üst zaman dilimi ters; trend dönüşü doğrulanmadı.\\n'
             text+='Gate USDT '+('metal vekil kontratı' if asset in ('XAU','XAG') else 'perpetual')+' · Piyasa gözlemi, işlem emri değil.'
             yield f'research/major/{sym}/{n}/{f["t"]}/{side}',text
     for pair in ('EURUSD','GBPUSD'):
