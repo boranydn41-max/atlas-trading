@@ -1,7 +1,7 @@
 name: Listing and OMO regression checks
 on:
   push:
-    branches: [atlas-listing-radar-v1]
+    branches: [atlas-listing-radar-v1, atlas-alert-polish-v2]
   pull_request:
     branches: [main]
 permissions:
@@ -15,5 +15,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m compileall -q atlas_listing_radar.py atlas_omo_watch.py atlas_major.py atlas_prop.py cloud_main.py
+      - run: python -m compileall -q atlas_listing_radar.py atlas_omo_watch.py atlas_major.py atlas_prop.py cloud_main.py atlas_dispatch.py atlas_breakout.py
       - run: python -m unittest discover -s tests -p test_listing_omo.py -v
