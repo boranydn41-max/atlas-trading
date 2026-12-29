@@ -37,8 +37,9 @@ class BriefTests(unittest.TestCase):
         keys=[]
         def put(key,text,priority):
             self.assertTrue(atlas_breakout.permitted(key))
-            keys.append(key)
+            if key not in keys:keys.append(key)
         with patch.object(brief,'history',deque()),patch.object(brief,'last_check',0):
-            for t,p in [(NOW,100),(NOW+900,97)]:
+            for t,p in [(NOW,100),(NOW+180,100),(NOW+420,100),(NOW+900,97)]:
                 brief.tick(t,{'GateWS':{'BTC_USDT':dict(fresh=True,trades=t,last=p)}},put)
+                if t<NOW+420:self.assertNotIn('brief',[k.split('/')[-2] for k in keys])
         self.assertEqual([k.split('/')[-2] for k in keys],['agenda','brief','btc-move'])
