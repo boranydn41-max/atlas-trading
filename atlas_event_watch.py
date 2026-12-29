@@ -7,6 +7,7 @@ from urllib.request import Request, build_opener
 
 BINANCE = 'https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&catalogId=48&pageNo=1&pageSize=10'
 WINDOW = 12 * 3600
+qualified = {}
 
 
 def binance(box, stop):
@@ -38,43 +39,76 @@ def binance(box, stop):
         stop.wait(delay)
 
 
-def detect(rows, now, since):
+def detect(rows, now, since=0):
+    """Compare six closed five-minute buckets with the preceding half hour."""
+    if since > now:
+        return
+    end = int(now//60)*60
     bars = {int(r['t']): r for r in rows}
-    minute = int(now // 60) * 60
-    for t in (minute, minute - 60):
-        if t + 60 <= since or since > now or any(t-i*60 not in bars for i in range(21)):
-            continue
-        bar = bars[t]
-        opening, close = float(bar['o']), float(bar['c'])
-        volumes = [float(bars[t-i*60]['v']) for i in range(21)]
-        if not all(math.isfinite(x) and x >= 0 for x in [opening, close, *volumes]):
-            continue
-        mean = sum(volumes[1:]) / 20
-        if not opening or not mean:
-            continue
-        change = 100 * (close / opening - 1)
-        ratio = volumes[0] / mean
-        if change >= 2 and ratio >= 2:
-            return t, close, change, ratio, t == minute
+    times = range(end-3600,end,60)
+    if any(t not in bars for t in times):
+        return
+    volumes = [float(bars[t]['v']) for t in times]
+    if not all(math.isfinite(v) and v>=0 for v in volumes):
+        return
+    blocks = [sum(volumes[i:i+5]) for i in range(0,60,5)]
+    baseline, recent = sum(blocks[:6]), blocks[6:]
+    if not baseline or sum(recent)<1.5*baseline:
+        return
+    if sum(b>a for a,b in zip(recent,recent[1:]))<4 or sum(recent[3:])<=sum(recent[:3]):
+        return
+    if max(volumes[30:]) > .35*sum(recent):
+        return
+    opening = float(bars[end-1800]['o'])
+    close = float(bars[end-60]['c'])
+    mid = float(bars[end-900]['o'])
+    if not all(math.isfinite(x) and x>0 for x in (opening,close,mid)):
+        return
+    if close < opening*1.01 or close<=mid:
+        return
+    return end,close,100*(close/opening-1),sum(recent)/baseline
+
+
+def social_evidence(symbol, now):
+    import atlas_social
+    return ', '.join(f"{source} {item['previous']}→{item['current']} yazar"
+                     for source,item in atlas_social.context(symbol,now).items()
+                     if item.get('rising') and 0<=now-item['t']<600)
+
+
+def positive(e):
+    title = e.get('title','')
+    if re.search(r'\b(?:terminate\w*|denies|reject\w*|ends?|ending|cancell?\w*|rumou?r\w*|lawsuit|hack\w*|exploit\w*|suspend\w*|delist\w*|postpone\w*|fails?|fake|scam|not|no|may|could)\b|\?',title,re.I):
+        return False
+    if e.get('source') in ('CoinDesk','Cointelegraph'):
+        return bool(re.search(r'\b(?:partners? with|partnership|collaborat\w* with|integration with|strategic investment|funding round|mainnet launch)\b',title,re.I))
+    return e.get('kind') in ('listing','Borsa kotasyon duyurusu','Yeni ürün/çift (ilk spot listeleme değil)')
 
 
 def targets(box, events, now, active):
     result = {}
+    excluded = set()
     with box.db() as db:
-        records = db.execute('SELECT payload FROM listings WHERE ts BETWEEN ? AND ?', (now-WINDOW, now))
+        records = db.execute('SELECT payload FROM listings WHERE ts BETWEEN ? AND ? ORDER BY ts', (now-WINDOW, now))
         for raw, in records:
             e = json.loads(raw)
-            if e.get('kind') == 'listing':
+            if e.get('kind') in ('warning','delist'):
+                excluded.update(a+'_USDT' for a in e['symbols'])
+            if positive(e):
                 for asset in e['symbols']:
                     symbol = asset + '_USDT'
                     if symbol in active and e['revised'] > result.get(symbol, (0,))[0]:
-                        result[symbol] = (e['revised'], e['source'], e['url'])
+                        result[symbol] = (e['revised'], e['source']+' · '+e['title'][:180], e['url'])
     for e in list(events.values()):
         symbol = e['symbol']
-        if (symbol in active and 0 <= now-e['published'] <= WINDOW
+        if (positive(e) and symbol in active and 0 <= now-e['published'] <= WINDOW
                 and e['published'] > result.get(symbol, (0,))[0]):
-            result[symbol] = (e['published'], e['source'], e['url'])
-    return result
+            result[symbol] = (e['published'], e['source']+' · '+e['title'][:180], e['url'])
+    import atlas_social
+    for symbol,_ in atlas_social.samples.copy():
+        if symbol in active and social_evidence(symbol,now):
+            result.setdefault(symbol,(0,'Sosyal ilgi',''))
+    return {s:e for s,e in result.items() if s not in excluded}
 
 
 def research(symbol, now, blocked_until=0):
@@ -127,17 +161,22 @@ def scan(box, watches, fetch, send, now, jobs=None):
         try:
             with box.db() as db:
                 prior = db.execute('SELECT ts FROM movement WHERE symbol=?', (symbol,)).fetchone()
-            if prior and prior[0] >= since and now-prior[0] < 900:
+            if prior and now-prior[0] < 3600:
+                continue
+            evidence = social_evidence(symbol, now)
+            if not since and not evidence:
                 continue
             hit = detect(fetch(symbol), now, since)
             if not hit:
                 continue
-            t, price, change, ratio, live = hit
-            state = 'açık mum' if live else 'kapanmış mum'
-            note = 'Sembol eşleşmesi, nedensellik ve token kimliği teyitsiz. ' if since else ''
-            header = (f'⚡ {symbol} · Gate 1 dk · {state}\n'
-                      f'{price:.8g} USDT · +%{change:.2f} · Hacim {ratio:.2f}× (önceki 20 dk)\n')
-            detail = f'{source} · {url}\n{note}' if since else 'Fiyat ve hacim alarmı. Kayıtlı duyuru eşleşmesi yok.\n'
+            t, price, change, ratio = hit
+            header = (f'📈 {symbol} · Gate · son 30 dk (kapalı mumlar)\n'
+                      f'{price:.8g} USDT · +%{change:.2f} · Hacim {ratio:.2f}× (önceki 30 dk)\n'
+                      'Hacim 5 dakikalık gruplarda en az 4 kez arttı.\n')
+            if evidence:
+                header += f'Sosyal ilgi · ardışık iki 15 dk · {evidence}. Duygu yönü bilinmiyor.\n'
+            detail = (f'{source}\n{url}\nDuyuru ve hareket arasındaki bağ teyitsiz.\n'
+                      if since else 'Kayıtlı olumlu duyuru eşleşmesi yok.\n')
             receipt = send(header + detail + 'İşlem sinyali değildir.')
             with box.db() as db:
                 db.execute('INSERT OR REPLACE INTO movement VALUES (?,?)', (symbol, now))
@@ -147,23 +186,10 @@ def scan(box, watches, fetch, send, now, jobs=None):
                     jobs.put_nowait((symbol, receipt['message_id'], header))
                 except Full:
                     print('ATLAS movement research queue full', symbol, flush=True)
+            qualified[symbol] = now
             print('ATLAS movement sent', symbol, t, flush=True)
         except Exception as exc:
             print('ATLAS movement failed', symbol, type(exc).__name__, flush=True)
-
-
-def movers(previous, current, now, candidates):
-    stamp, prices = current
-    old, baseline = previous
-    if 0 <= now-stamp < 45 and 5 <= stamp-old <= 60:
-        for symbol, price in prices.items():
-            try:
-                base = float(baseline.get(symbol))
-                if base > 0 and float(price) / base >= 1.015:
-                    candidates[symbol] = stamp
-            except (TypeError, ValueError):
-                continue
-    return {s:t for s,t in candidates.items() if 0 <= now-t < 90}
 
 
 def worker(box, stop, token, chat):
@@ -171,10 +197,9 @@ def worker(box, stop, token, chat):
     with box.db() as db:
         db.execute('CREATE TABLE IF NOT EXISTS movement(symbol TEXT PRIMARY KEY, ts INTEGER)')
     last = {}
-    previous, candidates = (0, {}), {}
 
     def fetch(symbol):
-        return market.get(f'candlesticks?contract={symbol}&interval=1m&limit=22')
+        return market.get(f'candlesticks?contract={symbol}&interval=1m&limit=62')
 
     def send(text):
         return atlas_telegram.api(token, 'sendMessage', chat_id=chat, text=text, disable_web_page_preview=True)
@@ -193,15 +218,12 @@ def worker(box, stop, token, chat):
             checked, active = atlas_radar.contract_index
             if 0 <= now-checked < 120 and active:
                 watches = targets(box, atlas_catalyst.events, now, active)
-                current = atlas_radar.movement_quotes
-                candidates = movers(previous, current, now, candidates)
-                previous = current
-                for symbol in candidates.keys() & active:
-                    watches.setdefault(symbol, (0, 'Hızlı hareket', ''))
+                for asset in ('BTC','ETH','XAU','XAG'):
+                    watches.pop(asset+'_USDT', None)
                 for symbol in sorted(watches, key=lambda s: last.get(s, 0))[:10]:
                     if stop.is_set():
                         return
-                    if time.time()-last.get(symbol, 0) < 10:
+                    if int(time.time()//60) == int(last.get(symbol,0)//60):
                         continue
                     last[symbol] = time.time()
                     scan(box, {symbol: watches[symbol]}, fetch, send, last[symbol], jobs)

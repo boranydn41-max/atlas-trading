@@ -36,6 +36,29 @@ def momentum(f,n,now):
     return side,100*(c/o-1)
 
 def observations(d,now):
+    from atlas_outlook import CORE,report
+    grouped={}
+    for key,text in raw_observations(d,now):
+        symbol=key.split('/')[2]
+        if not symbol.endswith('_USDT') or not key.startswith('research/major/'):
+            yield key,text
+            continue
+        n,t=map(int,key.split('/')[3:5])
+        if now-t>600 or now-t<15:
+            continue
+        if symbol not in grouped or (t,n)>grouped[symbol][:2]:
+            grouped[symbol]=(t,n,key,text)
+    for symbol,(t,n,key,text) in grouped.items():
+        asset=symbol[:-5]
+        rest=d.get('GateREST',{})
+        if any(not fresh(rest.get(symbol+str(period)),period,now) for period in PERIODS):
+            continue
+        if asset in CORE:
+            text=text.split('━')[0]+escape(report(asset,d,now))+'\nPiyasa gözlemi, işlem emri değil.'
+        yield key,text
+
+
+def raw_observations(d,now):
     import atlas_omo_watch
     yield from atlas_omo_watch.observations(d,now)
     rest=d.get('GateREST',{})

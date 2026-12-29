@@ -100,6 +100,9 @@ def tick(now, d, put):
     if stamp.hour == 21 and stamp.minute < 10:
         put(f'research/agent/market/agenda/{stamp:%Y%m%d}', agenda(now), priority=1)
     if stamp.minute < 5 and prices:
+        import atlas_outlook
+        if (d or {}).get('GateREST'):
+            text += '\n\n'+atlas_outlook.dashboard(d,now)
         put(f'research/agent/market/brief/{stamp:%Y%m%d%H}',text,priority=2)
     elif abs(changes.get('BTC',0)) >= 1.5:
         put(f'research/agent/market/btc-move/{int(now//1800)}',text,priority=1)

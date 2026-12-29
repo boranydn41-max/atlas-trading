@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/piyasa /yarin /prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
+HELP='/detay /kaynak /piyasa /yarin /prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
 
 
 def research_delivery_state(state,now):
@@ -162,6 +162,12 @@ def command(m,chat,now):
 
 
 def answer(cmd,arg,d,now):
+    if cmd in ('/detay','/kaynak'):
+        import atlas_outlook as view
+        if cmd=='/kaynak':return ui.esc(view.sources(d or {},now))
+        asset=arg.strip().upper().removesuffix('_USDT')
+        if asset and asset not in view.CORE:return 'Kullanım · /detay BTC, ETH, XAU veya XAG'
+        return ui.esc(view.report(asset,d or {},now) if asset else view.dashboard(d or {},now))
     if cmd in ('/piyasa','/yarin'):
         import atlas_brief
         return ui.esc(atlas_brief.agenda(now) if cmd=='/yarin' else atlas_brief.note(now)[0])
@@ -934,6 +940,11 @@ def run(status):
                 if not row:
                     blocked(symbol,'deep_data_missing_or_stale')
                     continue
+                import atlas_event_watch
+                verified=atlas_event_watch.qualified.get(symbol,0)
+                if not 0<=now-verified<300:
+                    blocked(symbol,'waiting_for_30m_volume_and_context')
+                    continue
                 ctx=atlas_agent.context(symbol,now)
                 news=atlas_catalyst.context(symbol,now)+atlas_discovery.candidate_news(symbol,now)
                 if symbol in delivered:
@@ -993,7 +1004,7 @@ def run(status):
             # Do not bypass walk-forward validation or authorize any orders.
             if now-status.get('observationScan',{}).get('t',0)>=60:
                 observation_alert(rows,d,now)
-            catalyst_alert(rows,d,now)
+            # Catalyst headlines stay available via /katalizor. Movement alerts require 30m evidence.
             changed=False
             # Research notifications are not entry authorisations.
             with radar.scan_lock:
@@ -1027,16 +1038,12 @@ def run(status):
             import atlas_major
             for uid,text in atlas_major.observations(d,now):
                 put(uid,text,rich=True,priority=1)
+                if uid.split('/')[2].endswith('_USDT'):continue
                 if atlas_llm.mode()!='enabled' or uid.startswith('research/omo/'):continue
                 symbol=uid.split('/')[2]
-                if symbol.endswith('_USDT'):
-                    rest=d.get('GateREST',{})
-                    frames={label:rest.get(symbol+str(n),{}) for n,label in ((5,'5m'),(15,'15m'),(60,'1h'),(240,'4h'),(1440,'1d'))}
-                    packet=atlas_llm.packet(symbol,now,frames,{}, {},{},kind='major')
-                else:
-                    frame=d.get('status',{}).get('majorFX',{}).get(symbol,{})
-                    packet=atlas_llm.packet(symbol,now,{'15m':frame},{},{},{},kind='major')
-                    packet['market_note']='Close-only FX feed; no broker OHLC or volume.'
+                frame=d.get('status',{}).get('majorFX',{}).get(symbol,{})
+                packet=atlas_llm.packet(symbol,now,{'15m':frame},{},{},{},kind='major')
+                packet['market_note']='Close-only FX feed; no broker OHLC or volume.'
                 packet['event']=uid
                 result=atlas_llm.get(symbol,now)
                 if result and result['payload'].get('event')==uid:

@@ -25,7 +25,7 @@ def measure(posts,symbol,project,now):
         if (not 0<=now-t<1800 or not user or user.lower() in ('automoderator','[deleted]') or
             user.lower().endswith('bot') or user in authors or normalized in seen or
             len(normalized)<30 or re.search(r'airdrop|guaranteed|giveaway|join my|100x',clean) or
-            not re.search(r'\$'+re.escape(symbol.lower())+r'\b',clean) or
+            not re.search(r'[$#]'+re.escape(symbol.lower())+r'\b',clean) or
             not re.search(r'\b'+re.escape(project.replace('-',' '))+r'\b',normalized)):
             rejected+=1
             continue
@@ -33,15 +33,15 @@ def measure(posts,symbol,project,now):
         authors.add(user)
         counts[int(now-t>=900)]+=1
     return dict(current=counts[0],previous=counts[1],rejected=rejected,
-                rising=counts[1]>=3 and counts[0]>=2*counts[1])
+                rising=counts[0]>=max(6,2*counts[1]))
 
 def fetch(source,token,symbol):
     if source=='X':
         base='https://api.x.com/2/tweets/search/recent?'
-        args={'query':'$'+symbol+' -is:retweet','tweet.fields':'created_at,author_id','max_results':100}
+        args={'query':'($'+symbol+' OR #'+symbol+') -is:retweet','tweet.fields':'created_at,author_id','max_results':100}
     else:
         base='https://oauth.reddit.com/r/CryptoCurrency/search?'
-        args={'q':'$'+symbol,'restrict_sr':'on','sort':'new','limit':100}
+        args={'q':'$'+symbol+' OR #'+symbol,'restrict_sr':'on','sort':'new','limit':100}
     req=urllib.request.Request(base+urllib.parse.urlencode(args),headers={'User-Agent':'windows:AtlasPaper:3.3'})
     req.add_unredirected_header('Authorization','Bearer '+token)
     with urllib.request.urlopen(req,timeout=8) as r:
@@ -57,6 +57,7 @@ def worker(status):
     import atlas_radar as radar,atlas_discovery as discovery
     attempts={}
     cooldown={}
+    previous=(0,{})
     while True:
         time.sleep(60)
         now=time.time()
@@ -64,6 +65,14 @@ def worker(status):
         stamp,pool=radar.universe
         import atlas_catalyst,atlas_research_alerts
         focus=atlas_catalyst.focus(now)
+        current=radar.movement_quotes
+        if 0<=now-current[0]<60 and 0<current[0]-previous[0]<=150:
+            for sym,price in current[1].items():
+                try:
+                    base=float(previous[1].get(sym))
+                    if base>0 and float(price)/base>=1.015:focus[sym]=now
+                except (ValueError,TypeError):continue
+        previous=current
         contract_stamp,active=radar.contract_index
         band=atlas_research_alerts.early_band(pool,stamp,now,active) if 0<=now-contract_stamp<150 else []
         early={z['symbol']:z for z in band}
@@ -78,7 +87,7 @@ def worker(status):
             if now<cooldown.get(source,0):health[source]='rate/auth backoff';continue
             if not candidates or not 0<=now-stamp<90:health[source]='no fresh verified mapping';continue
             # Prioritize the early band and rotate fairly rather than sampling a fixed top ten.
-            ordered=sorted(candidates,key=lambda s:(s not in early,attempts.get((s,source),0),
+            ordered=sorted(candidates,key=lambda s:(now-attempts.get((s,source),0)<300,s not in focus,s not in early,attempts.get((s,source),0),
                            not early.get(s,{}).get('acceleration',False),s not in focus,s))
             s=ordered[0]
             attempts[s,source]=now

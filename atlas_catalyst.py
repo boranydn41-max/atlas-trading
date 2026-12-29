@@ -47,7 +47,10 @@ def classify(item,pool,names,now):
     normalized=' '.join(re.findall(r'[a-z0-9]+',title.lower()))
     if src in MEDIA and not assets:
         # Accept the mapped project name plus an explicit uppercase ticker.
-        assets = {a for a in names if len(a) >= 2 and re.search(r'\b'+re.escape(a)+r'\b',title)}
+        assets = {a for a,cid in names.items() if len(cid)>=4 and
+                  re.search(r'\b'+re.escape(cid.replace('-',' '))+r'\b',normalized) and
+                  (re.search(r'\b'+re.escape(a)+r'\b',title) or
+                   (len(cid.split('-'))>=2 and len(cid)>=9))}
     for asset in sorted(assets):
         sym=asset+'_USDT'
         if 'future' not in pool.get(sym,{}):continue

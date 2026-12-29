@@ -161,13 +161,17 @@ must be tested separately from fixture-based software tests.
 - OMO watch is a separate research message based on closed Gate proxy bars, 1H EMA20/50, 15m structure, and subsequent 5m retest. Broker spreads, size, account state, rules/add-ons and news restrictions still need manual verification; no real Maven positions or orders are read. FX currently supplies closes only, so no OHLC retest is inferred. No strategy profitability claim.
 - Test: python -m unittest discover -s tests -p test_listing_omo.py -v
 
-### Haber sonrası 1 dakikalık hareket radarı
+### Seçici 30 dakika radarı
 
 ATLAS_LISTING_RADAR=1 ve mevcut özel Telegram ayarları ile çalışır. Binance CMS 48 katalog kontrolü 30 saniye hedefler. Hatalarda aralık uzar. Yeni duyuru bildirimi için mevcut 15 dakikalık tazelik sınırı geçerlidir. Eski veya eksik kaynaklar duyuru kaybına yol açabilir. Upbit anahtar gerektirir.
 
-Kaydedilen listelemeler ve atlas_catalyst tarafından eşlenen haberler (CoinDesk ve Cointelegraph ortaklık haberleri dahil) 12 saat izlenir. Gate aktif USDT vadeli kontratı gerekir. Haber gelmese de art arda iki geniş tarama arasında en az %1,5 artış görülen kontratlar 90 saniye izlenir. Hedef kontrol aralığı 10 saniye olup yoğunluk ve API gecikmesine bağlıdır. Haberle aynı dakikadaki mum haber öncesi hareketi de içerebilir.
+Hareket uyarısı için Gate aktif USDT vadeli kontratında son 60 kapalı dakika kesintisiz olmalıdır. Son 30 dk hacmi önceki yarım saatin en az 1,5 katı, fiyat artışı en az %1 olmalı. Altı 5 dk grubunda beş karşılaştırmanın en az dördünde hacim artmalı, ikinci 15 dk hacmi ve fiyatı da yükselmelidir. Tek dakika toplamın %35’ini aşarsa bildirim elenir. Aynı sembole saatte en fazla bir hareket alarmı gider.
 
-Açık veya son kapanmış 1 dk mumda açılışa göre en az %2 artış ve önceki 20 kesintisiz dakikanın ortalamasına göre en az 2 kat kontrat hacmi aranır. Yeni haber yoksa aynı sembole 15 dakika içinde tekrar bildirim gönderilmez. Açık mum geri dönebilir. Eşikler deneysel, işlem emri verilmez. Loglarda ATLAS movement sent, ATLAS movement failed ve ATLAS Binance CMS aranabilir.
+Ek koşul olarak son 12 saatte kaydedilmiş listeleme veya olumlu gelişme adayı ya da güncel X/Reddit örneğinde artan ilgi gerekir. Başlık filtresi doğruluk veya fiyat etkisi garantisi vermez. Sosyal örnekleme doğrulanmış proje eşlemesi ve ATLAS_X_BEARER veya ATLAS_REDDIT_BEARER gerektirir. Kaynak başına dakikada en fazla bir aday örneklenir. İki 15 dk aralığında farklı yazar sayısı son aralıkta en az altı ve öncekinin en az iki katı olmalıdır. $ veya # etiketi ve proje adı aranır. İlgi artışı olumlu duygu anlamına gelmez. /kaynak örnekleme durumunu gösterir. Resmî listeleme, risk duyuruları ve açılış hatırlatmaları bağımsızdır. /katalizor eşleşen son haberleri gösterir.
+
+### Çoklu zaman dilimi
+
+/detay dört ana kontratı özetler. /detay BTC, /detay ETH, /detay XAU ve /detay XAG 15 dk, 1 saat ve 4 saat kapanışlarını, haber bağlamını ve varsa BLS takvimini verir. Metaller Gate vekil kontratıdır. Trend EMA20/50, RSI 14, BB 20 dönem ve 2 standart sapma kullanır. Bant genişliği önceki 60 ölçümün alt %20 diliminde ve daralıyorsa sıkışma işaretlenir. BOS önceki 20 mum aralığı dışına kapanıştır. CHoCH önceki kırılıma zıt BOS’tur. FVG son üç mumlu dengesizliklerden kapanışla aşılmamış en güncel alanı gösterir. Bu tanımlar başka göstergelerle farklı sonuç verebilir.
 
 ### Piyasa özeti
 

@@ -7,7 +7,7 @@ import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
 VERSION='5.3'
-BUILD='intelligence-5.3-web'
+BUILD='intelligence-5.3-selective'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
@@ -102,6 +102,9 @@ def refresh(sym,n):
         if len(set(x[0] for x in bars))!=len(bars):raise ValueError()
         series=list(frames(bars,n))
         f=series[-1]
+        if n in (15,60,240):
+            import atlas_outlook
+            f['bandState']=atlas_outlook.bands(series,n)
         if f['t']!=end:raise ValueError()
         if sym in ('XAU_USDT','XAG_USDT','BTC_USDT','ETH_USDT'):
             radar.layers.enrich(f,bars,series,n)

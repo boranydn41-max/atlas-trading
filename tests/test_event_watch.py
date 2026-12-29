@@ -11,8 +11,8 @@ SYM = 'MAGMA_USDT'
 
 
 def candles():
-    return [dict(t=NOW-60*i, v=300 if not i else 100, o=100, c=104 if not i else 100)
-            for i in range(22)]
+    volumes = [100]*6 + [110,140,170,200,240,290]
+    return [dict(t=NOW-3600+i*60,v=volumes[i//5],o=100,c=103) for i in range(60)]
 
 
 class EventTest(unittest.TestCase):
@@ -52,7 +52,7 @@ class EventTest(unittest.TestCase):
 
     def test_retry(self):
         sent = []
-        targets = {SYM:(0,'test','')}
+        targets = {SYM:(NOW-90,'test','url')}
         def fail(text):
             raise TimeoutError()
         for send in [fail, sent.append]:
@@ -60,18 +60,23 @@ class EventTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
     def test_data(self):
-        self.assertTrue(watch.detect(candles(), NOW, NOW)[-1])
-        self.assertFalse(watch.detect(candles(), NOW+60, NOW)[-1])
-        self.assertFalse(watch.detect(candles(), NOW+120, 0))
+        self.assertAlmostEqual(watch.detect(candles(), NOW)[2],3)
+        self.assertFalse(watch.detect(candles(), NOW+60))
+        self.assertFalse(watch.detect(candles()[:59], NOW))
         self.assertFalse(watch.detect(candles(), NOW, NOW+1))
-        self.assertFalse(watch.detect(candles()[:18], NOW, 0))
-        for key, value in [('c',95),('v',105),('v',float('nan'))]:
-            data = candles()
-            data[0][key] = value
-            self.assertFalse(watch.detect(data,NOW,0))
+        for key,value in [('c',95),('v',float('nan')),('v',80000)]:
+            rows=candles()
+            rows[-1][key]=value
+            self.assertFalse(watch.detect(rows,NOW))
+        rows=candles()
+        for r in rows[30:]:r['v']=500
+        self.assertFalse(watch.detect(rows,NOW))
 
     def test_without_news(self):
-        self.assertIn(SYM, watch.movers((NOW-20,{SYM:'2.9'}),(NOW,{SYM:'3.0'}),NOW,{}))
+        sent=[]
+        watch.scan(self.box,{SYM:(0,'','')},lambda s:candles(),sent.append,NOW)
+        self.assertFalse(sent)
+        self.assertFalse(watch.positive(dict(source='CoinDesk',title='Magma ends partnership')))
 
     def test_cetus_edit(self):
         from unittest.mock import patch
@@ -85,7 +90,8 @@ class EventTest(unittest.TestCase):
             stop.set()
             self.assertEqual(mid,42)
             sent.append(text)
-        watch.scan(self.box, {'CETUS_USDT':(0,'','')}, lambda s:candles(),send,NOW,jobs)
+        with patch('atlas_event_watch.social_evidence',return_value='X 4→11'):
+            watch.scan(self.box, {'CETUS_USDT':(0,'','')}, lambda s:candles(),send,NOW,jobs)
         self.assertEqual(jobs.qsize(),1)
         with patch('atlas_agent.context',return_value={'id':'cetus-protocol'}), patch('atlas_agent.search_media',return_value=[dict(title='Cetus Protocol update',url='https://example.org/news')]) as search:
             watch.enrich(jobs,stop,edit)
