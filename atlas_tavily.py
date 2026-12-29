@@ -70,72 +70,7 @@ def relevant(rows,symbol,identity):
     out=[]
     for row in rows:
         title=row.get('title','')
-        # Require an exact ticker with explicit crypto context, or a project-name phrase.
-        explicit=bool(re.search(r'\
-    body=dict(query=q,search_depth='basic',auto_parameters=False,max_results=5,
-              time_range='week',include_published_date=True,include_answer=False,include_raw_content=False)
-    if focus=='social':body['include_domains']=['x.com','twitter.com']
-    req=Request('https://api.tavily.com/search',json.dumps(body).encode(),method='POST',headers={'Content-Type':'application/json'})
-    req.add_unredirected_header('Authorization','Bearer '+os.environ['TAVILY_API_KEY'].strip())
-    with build_opener(NoRedirect).open(req,timeout=15) as r:raw=r.read(1000001)
-    if len(raw)>1000000:raise ValueError('response_size')
-    return parse(json.loads(raw))
-
-def get(symbol,now,focus='general'):
-    key=symbol if focus=='general' else symbol+':X'
-    with lock:z=cache.get(key)
-    return z if z and 0<=now-z['t']<900 else {}
-
-def research(symbol,identity,kind='chat',focus='general'):
-    now=time.time()
-    key=symbol if focus=='general' else symbol+':X'
-    z=get(symbol,now,focus)
-    if z and z.get('identity')==identity.get('id'):return z
-    if not enabled():return {}
-    q=query_for(symbol,identity,kind)
-    if not q:return {}
-    with lock:
-        if key in busy or now-attempts.get(key,0)<180 or now<health.get('retryAt',0):return {}
-        attempts[key]=now
-        busy.add(key)
-    try:
-        allowed,day,month=reserve(now,kind)
-        health.update(used24h=day,used31d=month)
-        if not allowed:return {}
-        rows=relevant(request(q,focus),symbol,identity)
-        z=dict(t=time.time(),ok=True,items=rows,identity=identity.get('id'),query=q)
-        with lock:cache[key]=z
-        health.update(lastSuccess=z['t'],lastSymbol=symbol,lastCount=len(rows),error=None)
-        return z
-    except Exception as e:
-        code=getattr(e,'code',None)
-        health.update(error=code or type(e).__name__,retryAt=time.time()+(900 if code in (401,403,429,432,433) else 60))
-        return {}
-    finally:
-        with lock:
-            busy.discard(key)
-            for k,v in list(cache.items()):
-                if now-v['t']>3600:cache.pop(k,None)
-            for k,t in list(attempts.items()):
-                if now-t>86400:attempts.pop(k,None)
-
-def worker(status):
-    import atlas_agent as a
-    while True:
-        now=time.time()
-        if enabled():
-            # Search current candidates before retained ones, without requiring technical qualification.
-            candidates=a.research_candidates(now)
-            candidates=sorted(candidates,key=lambda z:(not bool(z.get('acceleration')),attempts.get(z['symbol'],0)))
-            for z in candidates:
-                s=z['symbol']
-                ctx=a.context(s,now)
-                if not ctx.get('id') or get(s,now) or now-attempts.get(s,0)<3600:continue
-                research(s,ctx,'auto')
-                break
-        status['tavily']=dict(health,enabled=enabled(),cached=len(cache),t=time.time())
-        time.sleep(60)
-+re.escape(asset)+r'\b|\('+re.escape(asset)+r'\)|\b'+re.escape(asset)+r'[/_-]USDT\b',title))
+        explicit=bool(re.search(r'\$'+re.escape(asset)+r'\b|\('+re.escape(asset)+r'\)|\b'+re.escape(asset)+r'[/_-]USDT\b',title))
         named=bool(re.search(r'\b'+re.escape(name)+r'\b',title,re.I))
         crypto=bool(re.search(r'\b(?:crypto|token|coin|blockchain|protocol|network|airdrop|mainnet|listing|delist\w*|staking|unlock|web3|defi|depin|exchange)\b',title,re.I))
         if explicit or named and crypto:out.append(row)
@@ -173,7 +108,7 @@ def research(symbol,identity,kind='chat',focus='general'):
         allowed,day,month=reserve(now,kind)
         health.update(used24h=day,used31d=month)
         if not allowed:return {}
-        rows=request(q,focus)
+        rows=relevant(request(q,focus),symbol,identity)
         z=dict(t=time.time(),ok=True,items=rows,identity=identity.get('id'),query=q)
         with lock:cache[key]=z
         health.update(lastSuccess=z['t'],lastSymbol=symbol,lastCount=len(rows),error=None)
