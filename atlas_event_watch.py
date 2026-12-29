@@ -356,7 +356,7 @@ def rapid_scan(box,symbol,fetch,send,now,jobs=None):
         return
     _,n,price,change,ratio=hit
     header=(f'⚡ ERKEN HAREKET · {symbol} · Gate {n} dk (kapalı mum)\n'
-            f'{price:.8g} USDT · %{change:+.2f} · Göreceli hacim {ratio:.2f}×\n'
+            f'{price:.8g} USDT · %{change:+.2f} · Göreceli hacim {ratio:.2f}×\n'+
             ('Haber ve çoklu zaman dilimi araştırması başlatılıyor.\n' if jobs is not None else 'Haber teyidi yapılmadı.\n'))
     receipt=send(header+'İşlem sinyali değildir.')
     if not isinstance(receipt,dict) or type(receipt.get('message_id'))!=int or receipt['message_id']<=0:
