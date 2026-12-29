@@ -6,6 +6,26 @@ import storage,atlas_scenario
 ASSETS=('BTC','ETH','XAU','XAG','EURUSD','GBPUSD')
 EQUITY=2000
 
+# OMO 2-step reference only. Never infer real account balance, phase or
+# add-ons from the internal Gate paper ledger.
+OMO_REFERENCE = dict(initial=2000, phase1_target=120, phase2_target=160,
+                     max_loss=160, static_floor=1840, daily_pct=.04,
+                     m2_pct=.02, qualifying_days=4, qualifying_day_pct=.005,
+                     combined_days=180, inactivity_days=30,
+                     planned_risk=5, personal_daily_stop=10,
+                     personal_weekly_stop=30, min_net_rr=2.0)
+
+def omo_reference_text():
+    return ('MAVEN OMO 2-STEP · 2000 USD başlangıç referansı (ek paket yok)\n'
+            'Faz 1 +120 USD · Faz 2 +160 USD · her faz 4 kârlı gün, başlangıçta 10 USD/gün\n'
+            'Statik taban 1840 USD · günlük %4, TSİ 03:00 reset · M2 açık zarar %2 (başlangıçta 40 USD)\n'
+            'İlk M2: funded paylaşım %50 · ikinci M2: hesap kapanır; fazlar arası taşınır\n'
+            '180 gün toplam · 30 gün hareketsizlik · challenge haber serbest; funded haber kâr sınırı %0,5\n'
+            'Kişisel araştırma bütçesi: risk 5 USD, günlük 10 USD, haftalık 30 USD; net R:R >= 2 hedefi\n'
+            'Maven equity, spread, lot, faz ve sözleşme doğrulanmadı. Gate verisi vekildir; emir/kopyalama yok.\n'
+            'Kurallar: https://maventrading.com/omo-2-step')
+
+
 def fx_frame(db,pair,now):
     rows=db.execute("select t,value,rsi,source from feed where key=? and n=5 and verified=1 and received<=? and t<=? order by t desc limit 22",(pair,now,now)).fetchall()
     if not rows or not 0<=now-rows[0][0]<300:return
@@ -71,9 +91,9 @@ def profile(d,db,now):
     return out
 
 def summary(p):
-    lines=[f"PROP PAPER · {p['usd']:.2f} USD · firma uygunluğu doğrulanmadı",'Seans (UTC) '+', '.join(p['sessionUTC'])]
+    lines=[f"PROP PAPER · {p['usd']:.2f} USD · Atlas sanal defteri; Maven bakiyesi değildir",omo_reference_text(),'Seans (UTC) '+', '.join(p['sessionUTC'])]
     for a,row in p['markets'].items():
-        lines.append(f"{a} · {row['source']} · {row['status']} · {row.get('price','—')} · BOS {row.get('bos','—')} · hedef {row.get('target','—')}x")
+        lines.append(f"{a} · {row['source']} · {row['status']} · {row.get('price','—')} · BOS {row.get('bos','—')} · Gate senaryo kaldıracı {row.get('target','—')}x")
         if len(row['reasons'])>1:lines.append(' · '.join(row['reasons'][1:]))
     for k in ('FRED:DGS2','FRED:DGS10','FRED:DFII10','FRED:DFEDTARU'):
         x=p['macro'][k]
