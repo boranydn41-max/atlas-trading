@@ -31,8 +31,20 @@ def main():
         Path('runtime/atlas.stop').unlink(missing_ok=True)
         print('ATLAS intelligence-5.3-web | PAPER | worker started; no live orders',flush=True)
         threading.Thread(target=report,daemon=True).start()
+        listing_stop=threading.Event()
+        listing_threads=[]
+        if os.getenv('ATLAS_LISTING_RADAR')=='1':
+            try:
+                import atlas_listing_radar
+                listing_threads=atlas_listing_radar.start(listing_stop)
+                print('ATLAS LISTING | workers='+str(len(listing_threads)),flush=True)
+            except Exception as exc:
+                print('ATLAS LISTING | startup failed | '+type(exc).__name__,flush=True)
         try:atlas_live.main()
         except KeyboardInterrupt:pass
-        finally:atlas_log.event('stop')
+        finally:
+            listing_stop.set()
+            for t in listing_threads:t.join(timeout=2)
+            atlas_log.event('stop')
     return 0
 if __name__=='__main__':sys.exit(main())
