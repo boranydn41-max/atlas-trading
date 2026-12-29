@@ -150,3 +150,13 @@ No additional key variables are necessary if all three are already present.
 Check /ajan for provider, last successful Tavily search, quota and errors.
 All trading remains PAPER. Live API availability, search quality and deployment
 must be tested separately from fixture-based software tests.
+
+
+## Atlas Listing Radar / OMO research
+
+- Bithumb REST 15 s, Bybit REST 30 s, OKX REST 60 s; official sources only, backoff on failure. OKX documentation notes the response can lag ~5 minutes.
+- Upbit private announcement WebSocket uses ATLAS_UPBIT_ACCESS_KEY and ATLAS_UPBIT_SECRET_KEY, with no trading or withdrawal permissions. Upbit only delivers real-time events, not snapshots. Do not log credentials. Unconfigured sources are not active.
+- Enabled by default in Telegram worker mode; set ATLAS_LISTING_RADAR=0 to disable. Keep one worker with a persistent /data volume. Upbit explicitly parsed opening times in KST are rendered in TSİ; ambiguity is reported, not guessed. Reminders for confirmed times target 60/15/5 minutes before opening; latest received revision supersedes prior schedules. Telegram retry is at-least-once, not exactly-once.
+- No LLM call is required for these alerts. No automatic orders. HTTP availability is not proof of actual delivery. Other exchanges and title formats are not yet comprehensively supported.
+- OMO watch is a separate research message based on closed Gate proxy bars, 1H EMA20/50, 15m structure, and subsequent 5m retest. Broker spreads, size, account state, rules/add-ons and news restrictions still need manual verification; no real Maven positions or orders are read. FX currently supplies closes only, so no OHLC retest is inferred. No strategy profitability claim.
+- Test: python -m unittest discover -s tests -p test_listing_omo.py -v
