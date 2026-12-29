@@ -27,11 +27,22 @@ class MajorTests(unittest.TestCase):
         self.assertIsNone(m.prop_context(frames,now))
     def test_major_observation_independent_of_entry(self):
         now,frames=self.frames(-1)
-        rest={'XRP_USDT15':frames['15m'],'XRP_USDT5':frames['5m']}
+        rest={'XRP_USDT15':frames['15m'],'XRP_USDT5':frames['5m'],'XRP_USDT60':frames['1h'],'XRP_USDT240':frames['4h']}
         events=list(m.observations({'GateREST':rest},now))
         self.assertEqual(len(events),1)
         self.assertIn('XRP_USDT/15/',events[0][0])
         self.assertIn('işlem emri değil',events[0][1])
+    def test_countertrend_small_break_is_suppressed(self):
+        now,frames=self.frames()
+        frames['1h']['trend']=-1
+        frames['4h']['trend']=-1
+        rest={'ETH_USDT15':frames['15m'],'ETH_USDT60':frames['1h'],'ETH_USDT240':frames['4h']}
+        self.assertEqual(list(m.observations({'GateREST':rest},now)),[])
+        frames['15m'].update(open=100,rv=4,rsi=74)
+        events=list(m.observations({'GateREST':rest},now))
+        self.assertEqual(len(events),1)
+        self.assertIn('dönüş teyitsiz',events[0][1])
+        self.assertIn('RSI uç bölgede',events[0][1])
     def test_fx_15m_and_contiguous_only(self):
         t=99000;now=t+100
         rows=[(t-i*900,1.2 if i==0 else 1.1-i*.001,55,'OANDA:EURUSD') for i in range(22)]
