@@ -202,7 +202,8 @@ def report(row,z,now,context_data,official=(),social=None):
     lines.extend(escape(v) for v in atlas_social_identity.lines(row['symbol'],p,social))
     if searched:lines.append('GDELT: son 24 saat proje adıyla tarandı; eşleşen başlık '+str(len(news))+'.')
     if web:
-        lines.append('Tavily: proje adına web araması yapıldı; sonuçlar bağımsız teyit değildir.')
+        lines.append('Tavily: '+str(len(web.get('items',[])))+' proje başlığı eşleşti; sonuçlar bağımsız teyit değildir.')
+        if not web.get('items'):lines.append('Güncel aramada ilgili başlık bulunmadı.')
         for item in web.get('items',[])[:2]:
             lines.append('Arama adayı: '+escape(item['title'][:120])+' · '+escape(item['url']))
     elif not searched and not official:lines.append('Haber taraması tamamlanmadı veya kaynak erişilemedi. Bu rapor bir haber teyidi değildir.')

@@ -60,6 +60,23 @@ def parse(data):
         if len(out)>=5:break
     return out
 
+def relevant(rows,symbol,identity):
+    """Conservative title-based identity screen. A search hit is not a verified catalyst."""
+    if symbol=='MACRO' or symbol.removesuffix('_USDT') in ('BTC','ETH','XRP','XAU','XAG','EURUSD','GBPUSD'):return rows
+    asset=symbol.removesuffix('_USDT')
+    profile=identity.get('profile') or {}
+    name=' '.join(re.findall(r'[A-Za-z0-9]+',profile.get('name') or str(identity.get('id') or '').replace('-',' ')))
+    if not name or not re.fullmatch(r'[A-Z0-9]{2,20}',asset):return []
+    out=[]
+    for row in rows:
+        title=row.get('title','')
+        explicit=bool(re.search(r'\$'+re.escape(asset)+r'\b|\('+re.escape(asset)+r'\)|\b'+re.escape(asset)+r'[/_-]USDT\b',title))
+        named=bool(re.search(r'\b'+re.escape(name)+r'\b',title,re.I))
+        crypto=bool(re.search(r'\b(?:crypto|token|coin|blockchain|protocol|network|airdrop|mainnet|listing|delist\w*|staking|unlock|web3|defi|depin|exchange)\b',title,re.I))
+        if explicit or named and crypto:out.append(row)
+    return out
+
+
 def request(q,focus='general'):
     body=dict(query=q,search_depth='basic',auto_parameters=False,max_results=5,
               time_range='week',include_published_date=True,include_answer=False,include_raw_content=False)
@@ -91,7 +108,7 @@ def research(symbol,identity,kind='chat',focus='general'):
         allowed,day,month=reserve(now,kind)
         health.update(used24h=day,used31d=month)
         if not allowed:return {}
-        rows=request(q,focus)
+        rows=relevant(request(q,focus),symbol,identity)
         z=dict(t=time.time(),ok=True,items=rows,identity=identity.get('id'),query=q)
         with lock:cache[key]=z
         health.update(lastSuccess=z['t'],lastSymbol=symbol,lastCount=len(rows),error=None)
