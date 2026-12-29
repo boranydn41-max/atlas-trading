@@ -862,6 +862,8 @@ def run(status):
         for e in sorted(cat.events.copy().values(),key=lambda a:a['published'],reverse=True):
             if not 0<=now-e['published']<3600:continue
             sym=e['symbol'];ident=e['id']
+            from atlas_listing_radar import active_matches
+            if not active_matches([sym.removesuffix('_USDT')],now):continue
             row=next((r for r in rows if r['symbol']==sym and 0<=now-r['checked']<120),None)
             stage='analysis' if row else 'news'
             if ident+'/analysis' in seen or ident+'/'+stage in seen:continue
@@ -1030,8 +1032,7 @@ def run(status):
                 changed=True
             # Legacy directional research is available on demand only.
             for url,text in atlas_tracking.news(stories,now):
-                if re.fullmatch(r'https://www.gate.com/announcements/article/\d+',url) and re.search(r'\b(will list|trading starts|launches perpetual)\b',text,re.I) and not atlas_global.identify(text):
-                    put('verified-news/gate/'+url.split('/')[-1],text,priority=1)
+                # Gate listing/delist Telegram delivery now belongs to the futures-filtered radar.
                 notes.updates.append((now,text))
             for ident,label,row,card in atlas_tracking.events(watch,d,rows,now):
                 notes.updates.append((now,ident+' · '+label))

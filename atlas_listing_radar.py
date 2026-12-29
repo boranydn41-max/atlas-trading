@@ -25,11 +25,11 @@ def stamp(value):
 def trusted(source, url):
     try:
         u = urlsplit(url)
-        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}, 'OKX': {'www.okx.com','okx.com'}}
+        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}, 'OKX': {'www.okx.com','okx.com'}, 'Gate': {'www.gate.com'}}
         return (u.scheme == 'https' and u.hostname in hosts[source] and not u.username
                 and u.port in (None, 443) and len(url) <= 400
                 and not any(c.isspace() for c in url)
-                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/') if source == 'Bithumb' else u.path.startswith('/en-US/article/') if source == 'Bybit' else u.path.startswith('/help/')))
+                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/') if source == 'Bithumb' else u.path.startswith('/en-US/article/') if source == 'Bybit' else u.path.startswith('/help/') if source == 'OKX' else bool(re.fullmatch(r'/announcements/article/\d+',u.path))))
     except (ValueError, TypeError, KeyError):
         return False
 
@@ -55,6 +55,31 @@ def opening_time(body, revised):
             except ValueError: continue
             if -86400<=ts-revised<=30*86400: found.add(ts)
     return next(iter(found)) if len(found)==1 else None
+
+
+def explicit_symbols(title):
+    matches=re.findall(r'\(([A-Z0-9]{2,20})\)|\b([A-Z0-9]{2,20})[/_-](?:USDT|USD|KRW|BTC)\b|\$([A-Z0-9]{2,20})\b',title)
+    # Common English announcement format: "will delist ACX, XYZ" or "will list ACX".
+    for group in re.findall(r'\b(?i:delist(?:ing)?|list(?:ing)?|remove)\s+([A-Z0-9]{2,20}(?:\s*(?:,| and )\s*[A-Z0-9]{2,20})*)\b',title):
+        matches.extend((x,'','') for x in re.findall(r'[A-Z0-9]{2,20}',group))
+    return list(dict.fromkeys(x for group in matches for x in group if x and x not in ('KRW','USDT','USDC','USD','EUR','ETF','API','VIP','UTC','KST','APR','NFT','TRADING','SPOT','FUTURES','PERPETUAL','NEW','THE','AND','ALL')))
+
+
+def active_matches(symbols, now, index=None):
+    """None = unavailable/stale index; [] = fresh index but no active contract."""
+    if index is None:
+        import atlas_radar
+        index=atlas_radar.contract_index
+    checked,active=index
+    if not 0<=now-checked<120 or not active: return None
+    return sorted({s+'_USDT' for s in symbols if s+'_USDT' in active})
+
+
+def filter_event(e,now,index=None):
+    """Keep the original source/title; identify only exact active Gate symbols."""
+    matches=active_matches(e.get('symbols',[]),now,index)
+    if matches is None:return None
+    return dict(e,gate_contracts=matches, symbols=[s.removesuffix('_USDT') for s in matches])
 
 
 def normalize(source, row, now):
@@ -101,11 +126,20 @@ def normalize(source, row, now):
             url=row['url']; ident=urlsplit(url).path
             first=revised=int(row['pTime'])//1000
             updated=False
+        elif source == 'Gate':
+            if re.search(r'\b(?:delist\w*|cease trading|remove trading)\b',title,re.I):kind='delist'
+            elif re.search(r'\b(?:will list|to list|new listing|trading starts|launches perpetual|spot trading|listing)\b',title,re.I):kind='listing'
+            else:return None
+            url=row['url'];ident=urlsplit(url).path
+            dt=datetime.fromisoformat(row['release'].replace('Z','+00:00'))
+            if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
+            first=revised=int(dt.timestamp())
+            updated=False
         else:
             return None
         if not ident or not trusted(source, url) or not -30 <= now-revised <= MAX_AGE:
             return None
-        symbols = [s for s in dict.fromkeys(re.findall(r'\(([A-Z0-9]{2,15})\)', title)) if s not in ('KRW','BTC','USDT')]
+        symbols = explicit_symbols(title)
         revision = hashlib.sha256(f'{revised}|{title}'.encode()).hexdigest()
         return dict(source=source, ident=ident, revision=revision, title=title, url=url,
                     first=first, revised=revised, updated=updated, symbols=symbols, kind=kind,
@@ -120,10 +154,12 @@ def message(e):
     opening = ('İşlem başlangıcı: '+datetime.fromtimestamp(e['opening'],TR).strftime('%d.%m.%Y %H:%M TSİ')+' (duyuru metni)') if e.get('opening') else 'İşlem başlangıcı: resmî kaynakta kontrol et; otomatik doğrulanmadı.'
     when = datetime.fromtimestamp(e['revised'], TR).strftime('%d.%m %H:%M:%S TSİ')
     assets = ', '.join(e['symbols']) or 'Sembolü kaynakta kontrol et'
+    futures = ', '.join(e.get('gate_contracts',[]))
     return (f'🚨 ATLAS RADAR · {label}\nBorsa: {e["source"]}\nVarlık: {assets}\n'
             f'Duyuru zamanı: {when}\n{e["title"]}\n{e["url"]}\n'
             f'{opening}\n'
-            'Haber uyarısıdır; teknik teyit veya işlem emri değildir.')
+            + (f'Gate aktif USDT futures: {futures}\nSembol eşleşmesi; token kimliği ve anlık emir durumu ayrıca kontrol edilmeli.\n' if futures else '')
+            + 'Haber uyarısıdır; teknik teyit veya işlem emri değildir.')
 
 
 def jwt(access, secret):
@@ -285,6 +321,23 @@ def upbit(box, stop, access, secret):
         stop.wait(delay)
 
 
+def gate_cache(box,stop):
+    """Use existing Gate announcement worker; no additional provider calls."""
+    import atlas_discovery
+    previous=None
+    while not stop.is_set():
+        now=time.time()
+        try:
+            health=atlas_discovery.health.get('GateNews',{})
+            if health.get('ok') and 0<=now-health.get('t',0)<150:
+                for row in list(atlas_discovery.cache.get('listings',[]))[:50]:ingest(box,'Gate',row)
+                status='cache parsed'
+            else:status='waiting for fresh cache'
+        except Exception as exc:status=error_label(exc)
+        if status!=previous:print('ATLAS LISTING | Gate | '+status,flush=True);previous=status
+        stop.wait(5)
+
+
 def sender(box,stop,token,chat):
     from atlas_telegram import api
     while not stop.is_set():
@@ -292,12 +345,23 @@ def sender(box,stop,token,chat):
         try:
             for key,e in box.pending(time.time()):
                 if stop.is_set(): break
-                api(token,'sendMessage',chat_id=chat,text=message(e),disable_web_page_preview=True)
+                filtered=filter_event(e,time.time())
+                if filtered is None: break  # wait for fresh market index; don't discard the alert
+                if not filtered['gate_contracts']:
+                    print('ATLAS LISTING | filtered | no active Gate USDT contract',flush=True)
+                    box.ack(key)
+                    continue
+                api(token,'sendMessage',chat_id=chat,text=message(filtered),disable_web_page_preview=True)
                 box.ack(key)
                 if stop.wait(1): break
             for key,e,minutes in box.due(time.time()):
                 if stop.is_set():break
-                text=f'⏰ ATLAS RADAR · {minutes} dakika kala hatırlatma\n'+message(e)
+                filtered=filter_event(e,time.time())
+                if filtered is None:break
+                if not filtered['gate_contracts']:
+                    box.ack_reminder(key,time.time())
+                    continue
+                text=f'⏰ ATLAS RADAR · {minutes} dakika kala hatırlatma\n'+message(filtered)
                 api(token,'sendMessage',chat_id=chat,text=text,disable_web_page_preview=True)
                 box.ack_reminder(key,time.time())
                 if stop.wait(1):break
@@ -312,7 +376,7 @@ def start(stop):
     token, chat = os.getenv('ATLAS_TG_TOKEN',''), os.getenv('ATLAS_TG_CHAT','')
     if not token or not chat.isdecimal(): return []
     box = Outbox(Path('runtime')/'listing_radar.sqlite')
-    jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(sender,(box,stop,token,chat))]
+    jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(gate_cache,(box,stop)),(sender,(box,stop,token,chat))]
     access,secret=os.getenv('ATLAS_UPBIT_ACCESS_KEY',''),os.getenv('ATLAS_UPBIT_SECRET_KEY','')
     if access and secret: jobs.append((upbit,(box,stop,access,secret)))
     else: print('ATLAS LISTING | Upbit | credentials not configured',flush=True)

@@ -56,6 +56,23 @@ class RadarTests(unittest.TestCase):
             due=box.due(NOW+4*3600)
             self.assertEqual(len(due),1);box.ack_reminder(due[0][0],NOW+4*3600)
             self.assertEqual(box.due(NOW+4*3600),[])
+    def test_gate_futures_filter(self):
+        active=(NOW,{'MAGMA_USDT','BTC_USDT'})
+        event=radar.normalize('Upbit',upbit(title='마그마(MAGMA) 및 에이씨엑스(ACX) 신규 거래 지원 안내'),NOW)
+        filtered=radar.filter_event(event,NOW,active)
+        self.assertEqual(filtered['symbols'],['MAGMA'])
+        self.assertEqual(filtered['gate_contracts'],['MAGMA_USDT'])
+        self.assertIn('Gate aktif USDT futures: MAGMA_USDT',radar.message(filtered))
+        self.assertIsNone(radar.filter_event(event,NOW+120,active))
+        self.assertEqual(radar.active_matches(['ACX'],NOW,active),[])
+        self.assertEqual(radar.active_matches(['BTC'],NOW,active),['BTC_USDT'])
+    def test_gate_delist_explicit_symbols(self):
+        row=dict(title='Gate Will Delist ACX and MAGMA',url='https://www.gate.com/announcements/article/123',release='2026-12-29T08:00:00Z')
+        event=radar.normalize('Gate',row,NOW)
+        self.assertEqual(event['kind'],'delist')
+        self.assertEqual(event['symbols'],['ACX','MAGMA'])
+        self.assertEqual(radar.filter_event(event,NOW,(NOW,{'MAGMA_USDT'}))['symbols'],['MAGMA'])
+        self.assertIsNone(radar.normalize('Gate',row,NOW+901))
     def test_omo(self):
         now=int(datetime(2026,12,29,14,10,tzinfo=timezone.utc).timestamp())
         rest={'XAU_USDT15':dict(t=now-600,bos=1,resistance=100.,c=100.8,atr=1.),
