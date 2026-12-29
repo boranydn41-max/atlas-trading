@@ -64,8 +64,8 @@ def observations(d,now):
             text+=f"Fiyat {f['c']:.8g} · RSI {f['rsi']:.1f} · ADX {f['adx']:.1f}\nGöreli hacim {f['rv']:.2f}× · {upper}\n"
             if level is not None:text+=f"Kırılan seviye {level:.8g}\n"
             if impulse:text+=f"Mum gövdesi değişimi %{impulse[1]:+.2f}\n"
-            if (side>0 and f['rsi']>=70) or (side<0 and f['rsi']<=30):text+='Risk: RSI uç bölgede; yeni giriş teyidi değil.\\n'
-            if counter:text+='Risk: Üst zaman dilimi ters; trend dönüşü doğrulanmadı.\\n'
+            if (side>0 and f['rsi']>=70) or (side<0 and f['rsi']<=30):text+='Risk: RSI uç bölgede; yeni giriş teyidi değil.\n'
+            if counter:text+='Risk: Üst zaman dilimi ters; trend dönüşü doğrulanmadı.\n'
             text+='Gate USDT '+('metal vekil kontratı' if asset in ('XAU','XAG') else 'perpetual')+' · Piyasa gözlemi, işlem emri değil.'
             yield f'research/major/{sym}/{n}/{f["t"]}/{side}',text
     for pair in ('EURUSD','GBPUSD'):
