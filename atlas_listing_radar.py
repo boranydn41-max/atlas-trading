@@ -10,7 +10,8 @@ from urllib.error import HTTPError
 KST = timezone(timedelta(hours=9))
 TR = timezone(timedelta(hours=3))
 MAX_AGE = 900
-BITHUMB_URL = 'https://api.bithumb.com/v1/notices?count=20'
+# Canonical HTTPS redirect destination verified from the live Northflank worker.
+BITHUMB_URL = 'https://feed-api.bithumb.com:443/v1/notices?count=20'
 UPBIT_URL = 'wss://api.upbit.com/websocket/v1/private'
 BYBIT_URL = 'https://api.bybit.com/v5/announcements/index?locale=en-US&limit=20'
 OKX_URL = 'https://www.okx.com/api/v5/support/announcements'
