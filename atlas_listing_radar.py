@@ -13,6 +13,7 @@ MAX_AGE = 900
 BITHUMB_URL = 'https://api.bithumb.com/v1/notices?count=20'
 UPBIT_URL = 'wss://api.upbit.com/websocket/v1/private'
 BYBIT_URL = 'https://api.bybit.com/v5/announcements/index?locale=en-US&limit=20'
+OKX_URL = 'https://www.okx.com/api/v5/support/announcements'
 
 
 def stamp(value):
@@ -23,11 +24,11 @@ def stamp(value):
 def trusted(source, url):
     try:
         u = urlsplit(url)
-        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}}
+        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}, 'OKX': {'www.okx.com','okx.com'}}
         return (u.scheme == 'https' and u.hostname in hosts[source] and not u.username
                 and u.port in (None, 443) and len(url) <= 400
                 and not any(c.isspace() for c in url)
-                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/') if source == 'Bithumb' else u.path.startswith('/en-US/article/')))
+                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/') if source == 'Bithumb' else u.path.startswith('/en-US/article/') if source == 'Bybit' else u.path.startswith('/help/')))
     except (ValueError, TypeError, KeyError):
         return False
 
@@ -93,6 +94,12 @@ def normalize(source, row, now):
             # dateTimestamp is author-controlled and not a substitute for publishTime.
             first=revised=int(row['publishTime'])//1000
             updated=False
+        elif source == 'OKX':
+            kind='delist' if re.search(r'\bdelist(?:ing|ed)?\b',title,re.I) else 'listing'
+            if kind=='listing' and row.get('annType')!='announcements-new-listings': return None
+            url=row['url']; ident=urlsplit(url).path
+            first=revised=int(row['pTime'])//1000
+            updated=False
         else:
             return None
         if not ident or not trusted(source, url) or not -30 <= now-revised <= MAX_AGE:
@@ -130,6 +137,8 @@ class Outbox:
         self.path = str(path)
         with self.db() as c:
             c.execute('CREATE TABLE IF NOT EXISTS listings (id TEXT PRIMARY KEY, ts INTEGER, payload TEXT, sent INTEGER DEFAULT 0)')
+            c.execute('CREATE TABLE IF NOT EXISTS openings (event TEXT PRIMARY KEY, revised INTEGER, payload TEXT)')
+            c.execute('CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY, ts INTEGER)')
     @contextmanager
     def db(self):
         c = sqlite3.connect(self.path, timeout=8)
@@ -140,11 +149,34 @@ class Outbox:
     def put(self, e):
         key = e['source'] + '/' + e['ident'] + '/' + e['revision']
         with self.db() as c:
-            return c.execute('INSERT OR IGNORE INTO listings(id,ts,payload) VALUES(?,?,?)', (key,e['revised'],json.dumps(e,ensure_ascii=False))).rowcount == 1
+            raw=json.dumps(e,ensure_ascii=False)
+            inserted=c.execute('INSERT OR IGNORE INTO listings(id,ts,payload) VALUES(?,?,?)',(key,e['revised'],raw)).rowcount==1
+            if inserted and e.get('kind','listing')=='listing':
+                c.execute('INSERT INTO openings(event,revised,payload) VALUES(?,?,?) ON CONFLICT(event) DO UPDATE SET revised=excluded.revised,payload=excluded.payload WHERE excluded.revised>=openings.revised',(e['source']+'/'+e['ident'],e['revised'],raw))
+            return inserted
     def pending(self, now):
         with self.db() as c:
             c.execute('DELETE FROM listings WHERE ts < ?', (now-7*86400,))
             return [(key,json.loads(raw)) for key,raw in c.execute('SELECT id,payload FROM listings WHERE sent=0 AND ts>=? ORDER BY ts LIMIT 20',(now-MAX_AGE,))]
+    def due(self, now):
+        with self.db() as c:
+            c.execute('DELETE FROM openings WHERE revised < ?',(now-32*86400,))
+            c.execute('DELETE FROM reminders WHERE ts < ?',(now-32*86400,))
+            done={x[0] for x in c.execute('SELECT id FROM reminders')}
+            result=[]
+            for event,raw in c.execute('SELECT event,payload FROM openings'):
+                e=json.loads(raw)
+                opening=e.get('opening')
+                if not opening or opening<=now:continue
+                for minutes in (60,15,5):
+                    ts=opening-minutes*60
+                    key=f'{event}/{opening}/{minutes}'
+                    if 0<=now-ts<90 and key not in done:
+                        result.append((key,e,minutes))
+            return result[:20]
+    def ack_reminder(self,key,now):
+        with self.db() as c:
+            c.execute('INSERT OR IGNORE INTO reminders(id,ts) VALUES(?,?)',(key,now))
     def ack(self, key):
         with self.db() as c:
             c.execute('UPDATE listings SET sent=1 WHERE id=?',(key,))
@@ -202,6 +234,27 @@ def bybit(box, stop):
         stop.wait(delay)
 
 
+def okx(box,stop):
+    from atlas_sources import NoRedirect
+    delay=60
+    previous=None
+    while not stop.is_set():
+        try:
+            req=Request(OKX_URL,headers={'Accept':'application/json','Accept-Language':'en-US','User-Agent':'AtlasListingRadar/1.0'})
+            with build_opener(NoRedirect).open(req,timeout=10) as res: raw=res.read(500001)
+            if len(raw)>500000:raise ValueError('response limit')
+            payload=json.loads(raw)
+            if payload.get('code')!='0':raise ValueError('provider error')
+            rows=payload['data'][0]['details']
+            if not isinstance(rows,list):raise ValueError('schema')
+            for row in rows[:20]:ingest(box,'OKX',row)
+            status,delay='response parsed',60
+        except Exception as exc:
+            status,delay=error_label(exc),min(300,max(60,delay*2))
+        if status!=previous:print('ATLAS LISTING | OKX | '+status,flush=True);previous=status
+        stop.wait(delay)
+
+
 def upbit(box, stop, access, secret):
     import websocket
     delay = 10
@@ -241,6 +294,12 @@ def sender(box,stop,token,chat):
                 api(token,'sendMessage',chat_id=chat,text=message(e),disable_web_page_preview=True)
                 box.ack(key)
                 if stop.wait(1): break
+            for key,e,minutes in box.due(time.time()):
+                if stop.is_set():break
+                text=f'⏰ ATLAS RADAR · {minutes} dakika kala hatırlatma\n'+message(e)
+                api(token,'sendMessage',chat_id=chat,text=text,disable_web_page_preview=True)
+                box.ack_reminder(key,time.time())
+                if stop.wait(1):break
         except Exception as exc:
             print('ATLAS LISTING | Telegram | '+error_label(exc),flush=True)
             delay=max(30,min(600,getattr(exc,'retry_after',30) or 30))
@@ -252,7 +311,7 @@ def start(stop):
     token, chat = os.getenv('ATLAS_TG_TOKEN',''), os.getenv('ATLAS_TG_CHAT','')
     if not token or not chat.isdecimal(): return []
     box = Outbox(Path('runtime')/'listing_radar.sqlite')
-    jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(sender,(box,stop,token,chat))]
+    jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(sender,(box,stop,token,chat))]
     access,secret=os.getenv('ATLAS_UPBIT_ACCESS_KEY',''),os.getenv('ATLAS_UPBIT_SECRET_KEY','')
     if access and secret: jobs.append((upbit,(box,stop,access,secret)))
     else: print('ATLAS LISTING | Upbit | credentials not configured',flush=True)
