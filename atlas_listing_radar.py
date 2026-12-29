@@ -25,11 +25,11 @@ def stamp(value):
 def trusted(source, url):
     try:
         u = urlsplit(url)
-        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}, 'OKX': {'www.okx.com','okx.com'}}
+        hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}, 'OKX': {'www.okx.com','okx.com'}, 'Gate': {'www.gate.com'}}
         return (u.scheme == 'https' and u.hostname in hosts[source] and not u.username
                 and u.port in (None, 443) and len(url) <= 400
                 and not any(c.isspace() for c in url)
-                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/') if source == 'Bithumb' else u.path.startswith('/en-US/article/') if source == 'Bybit' else u.path.startswith('/help/')))
+                and (u.path == '/service_center/notice' if source == 'Upbit' else u.path.startswith('/notice/') if source == 'Bithumb' else u.path.startswith('/en-US/article/') if source == 'Bybit' else u.path.startswith('/help/') if source == 'OKX' else bool(re.fullmatch(r'/announcements/article/\d+',u.path))))
     except (ValueError, TypeError, KeyError):
         return False
 
@@ -125,6 +125,15 @@ def normalize(source, row, now):
             if kind=='listing' and row.get('annType')!='announcements-new-listings': return None
             url=row['url']; ident=urlsplit(url).path
             first=revised=int(row['pTime'])//1000
+            updated=False
+        elif source == 'Gate':
+            if re.search(r'\b(?:delist\w*|cease trading|remove trading)\b',title,re.I):kind='delist'
+            elif re.search(r'\b(?:will list|to list|new listing|trading starts|launches perpetual|spot trading|listing)\b',title,re.I):kind='listing'
+            else:return None
+            url=row['url'];ident=urlsplit(url).path
+            dt=datetime.fromisoformat(row['release'].replace('Z','+00:00'))
+            if dt.tzinfo is None:dt=dt.replace(tzinfo=timezone.utc)
+            first=revised=int(dt.timestamp())
             updated=False
         else:
             return None
@@ -312,6 +321,23 @@ def upbit(box, stop, access, secret):
         stop.wait(delay)
 
 
+def gate_cache(box,stop):
+    """Use existing Gate announcement worker; no additional provider calls."""
+    import atlas_discovery
+    previous=None
+    while not stop.is_set():
+        now=time.time()
+        try:
+            health=atlas_discovery.health.get('GateNews',{})
+            if health.get('ok') and 0<=now-health.get('t',0)<150:
+                for row in list(atlas_discovery.cache.get('listings',[]))[:50]:ingest(box,'Gate',row)
+                status='cache parsed'
+            else:status='waiting for fresh cache'
+        except Exception as exc:status=error_label(exc)
+        if status!=previous:print('ATLAS LISTING | Gate | '+status,flush=True);previous=status
+        stop.wait(5)
+
+
 def sender(box,stop,token,chat):
     from atlas_telegram import api
     while not stop.is_set():
@@ -350,7 +376,7 @@ def start(stop):
     token, chat = os.getenv('ATLAS_TG_TOKEN',''), os.getenv('ATLAS_TG_CHAT','')
     if not token or not chat.isdecimal(): return []
     box = Outbox(Path('runtime')/'listing_radar.sqlite')
-    jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(sender,(box,stop,token,chat))]
+    jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(gate_cache,(box,stop)),(sender,(box,stop,token,chat))]
     access,secret=os.getenv('ATLAS_UPBIT_ACCESS_KEY',''),os.getenv('ATLAS_UPBIT_SECRET_KEY','')
     if access and secret: jobs.append((upbit,(box,stop,access,secret)))
     else: print('ATLAS LISTING | Upbit | credentials not configured',flush=True)
