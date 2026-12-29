@@ -320,7 +320,7 @@ def rapid_technical(symbol,now):
     return '\n'.join(lines)
 
 
-def rapid_enrich(jobs,stop,edit,box):
+def rapid_enrich(jobs,stop,deliver,box):
     from queue import Empty
     from atlas_listing_radar import error_label
     while not stop.is_set():
@@ -332,7 +332,7 @@ def rapid_enrich(jobs,stop,edit,box):
             technical=rapid_technical(symbol,time.time())
             try:news=rapid_context(symbol,box,time.time())
             except Exception as exc:news='Haber araştırması tamamlanamadı ('+error_label(exc)+').'
-            edit(mid,header+'\n'+technical+'\n\n'+news+'\n\nİşlem sinyali değildir.')
+            deliver(mid,'🔎 '+symbol+' · Hareket araştırması\n'+technical+'\n\n'+news+'\n\nİşlem sinyali değildir.')
             rapid_health.update(researchState='delivered',lastResearch=time.time())
             rapid_health.pop('researchError',None)
         except Exception as exc:
@@ -357,7 +357,7 @@ def rapid_scan(box,symbol,fetch,send,now,jobs=None):
     _,n,price,change,ratio=hit
     header=(f'⚡ ERKEN HAREKET · {symbol} · Gate {n} dk (kapalı mum)\n'
             f'{price:.8g} USDT · %{change:+.2f} · Göreceli hacim {ratio:.2f}×\n'
-            'Haber ve çoklu zaman dilimi analizi sıraya alındı.\n')
+            ('Haber ve çoklu zaman dilimi araştırması başlatılıyor.\n' if jobs is not None else 'Haber teyidi yapılmadı.\n'))
     receipt=send(header+'İşlem sinyali değildir.')
     if not isinstance(receipt,dict) or type(receipt.get('message_id'))!=int or receipt['message_id']<=0:
         raise RuntimeError('Telegram receipt missing')
@@ -423,10 +423,10 @@ def rapid_worker(box, stop, token, chat):
     def send(text):
         return atlas_telegram.api(token,'sendMessage',chat_id=chat,text=text,disable_web_page_preview=True)
 
-    def edit(mid,text):
-        return atlas_telegram.api(token,'editMessageText',chat_id=chat,message_id=mid,text=text,disable_web_page_preview=True)
+    def deliver(mid,text):
+        return atlas_telegram.api(token,'sendMessage',chat_id=chat,text=text,reply_parameters={'message_id':mid,'allow_sending_without_reply':True},disable_web_page_preview=True)
 
-    Thread(target=rapid_enrich,args=(jobs,stop,edit,box),daemon=True).start()
+    Thread(target=rapid_enrich,args=(jobs,stop,deliver,box),daemon=True).start()
     while not stop.is_set():
         now=time.time()
         try:
