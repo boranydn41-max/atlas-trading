@@ -60,7 +60,7 @@ def opening_time(body, revised):
 def explicit_symbols(title):
     matches=re.findall(r'\(([A-Z0-9]{2,20})\)|\b([A-Z0-9]{2,20})[/_-](?:USDT|USD|KRW|BTC)\b|\$([A-Z0-9]{2,20})\b',title)
     # Common English announcement format: "will delist ACX, XYZ" or "will list ACX".
-    for group in re.findall(r'\b(?:delist(?:ing)?|list(?:ing)?|remove)\s+([A-Z0-9]{2,20}(?:\s*(?:,| and )\s*[A-Z0-9]{2,20})*)\b',title):
+    for group in re.findall(r'\b(?i:delist(?:ing)?|list(?:ing)?|remove)\s+([A-Z0-9]{2,20}(?:\s*(?:,| and )\s*[A-Z0-9]{2,20})*)\b',title):
         matches.extend((x,'','') for x in re.findall(r'[A-Z0-9]{2,20}',group))
     return list(dict.fromkeys(x for group in matches for x in group if x and x not in ('KRW','USDT','USDC','USD','EUR','ETF','API','VIP','UTC','KST','APR','NFT','TRADING','SPOT','FUTURES','PERPETUAL','NEW','THE','AND','ALL')))
 
