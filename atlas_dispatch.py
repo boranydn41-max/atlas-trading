@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /duyuru /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
 
 
 def research_delivery_state(state,now):
@@ -170,6 +170,9 @@ def answer(cmd,arg,d,now):
         import atlas_catalyst as cat
         rows=sorted((e for e in cat.events.copy().values() if 0<=now-e['published']<86400),key=lambda e:e['published'],reverse=True)[:8]
         return ui.esc('🌐 ATLAS · KATALİZÖR RADARI\n'+('\n\n'.join(e['symbol']+' · '+e['kind']+' · '+e['source']+'\n'+e['title']+'\n'+e['url'] for e in rows) if rows else 'Son 24 saatte eşleşen yeni olay yok. Kaynak erişimi: /haber'))
+    if cmd=='/duyuru':
+        import atlas_listing_radar
+        return ui.esc(atlas_listing_radar.health_report(now))
     if cmd=='/haber':
         import atlas_global
         sources=atlas_global.health.copy()
@@ -1004,7 +1007,7 @@ def run(status):
             import atlas_major
             for uid,text in atlas_major.observations(d,now):
                 put(uid,text,rich=True,priority=1)
-                if atlas_llm.mode()!='enabled':continue
+                if uid.startswith('research/omo/') or atlas_llm.mode()!='enabled':continue
                 symbol=uid.split('/')[2]
                 if symbol.endswith('_USDT'):
                     rest=d.get('GateREST',{})
