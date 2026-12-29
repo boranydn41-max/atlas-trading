@@ -10,6 +10,34 @@ from urllib.error import HTTPError
 KST = timezone(timedelta(hours=9))
 TR = timezone(timedelta(hours=3))
 MAX_AGE = 900
+HEALTH = {}
+HEALTH_LOCK = threading.Lock()
+
+def mark_health(source,status,**extra):
+    with HEALTH_LOCK:
+        HEALTH[source]=dict(HEALTH.get(source,{}),status=status,checked=time.time(),**extra)
+
+def health_report(now):
+    with HEALTH_LOCK: rows={k:v.copy() for k,v in HEALTH.items()}
+    lines=['📡 ATLAS | DUYURU RADARI','━━━━━━━━━━━━━━']
+    for source in ('Upbit','Bithumb','Bybit','OKX','Telegram'):
+        z=rows.get(source,{})
+        age=max(0,int(now-z['checked'])) if z.get('checked') else None
+        status=z.get('status','başlatılmadı')
+        if status in ('response parsed','event received','queue checked') and age is not None and age<180:
+            icon='🟢'
+        elif status in ('connected, awaiting events','credentials not configured') or not z:
+            icon='🟡'
+        else:icon='🔴'
+        labels={'response parsed':'veri alındı','event received':'yeni duyuru alındı','queue checked':'kuyruk çalışıyor',
+                'connected, awaiting events':'bağlandı, olay teyidi bekleniyor','credentials not configured':'API anahtarı gerekli'}
+        lines.append(f'{icon} {source}: {labels.get(status,status)}'+(f' · {age} sn önce' if age is not None else ''))
+        if z.get('event'):lines.append('  Son olay: '+str(z['event'])[:100])
+        if source=='Telegram':
+            delivered=z.get('delivered')
+            lines.append(f'  Son teslim: {max(0,int(now-delivered))} sn önce' if delivered else '  Bu oturumda duyuru teslimatı yok')
+    lines.append('Bağlantı kontrolü, yeni haber teslimatı garantisi değildir.')
+    return '\n'.join(lines)
 BITHUMB_URL = 'https://api.bithumb.com/v1/notices?count=20'
 UPBIT_URL = 'wss://api.upbit.com/websocket/v1/private'
 BYBIT_URL = 'https://api.bybit.com/v5/announcements/index?locale=en-US&limit=20'
@@ -184,7 +212,7 @@ class Outbox:
 
 def ingest(box, source, row):
     e = normalize(source, row, time.time())
-    if e: box.put(e)
+    if e and box.put(e): mark_health(source,'event received',event=e['title'])
 
 
 def error_label(exc):
@@ -209,6 +237,7 @@ def bithumb(box, stop):
             status, delay = 'response parsed', 15
         except Exception as exc:
             status, delay = error_label(exc), min(300, max(60 if isinstance(exc, HTTPError) and exc.code==429 else 30,delay*2))
+        mark_health('Bithumb',status)
         if status != previous: print('ATLAS LISTING | Bithumb | '+status,flush=True); previous=status
         stop.wait(delay)
 
@@ -230,6 +259,7 @@ def bybit(box, stop):
             status,delay='response parsed',30
         except Exception as exc:
             status,delay=error_label(exc),min(300,max(60,delay*2))
+        mark_health('Bybit',status)
         if status!=previous: print('ATLAS LISTING | Bybit | '+status,flush=True); previous=status
         stop.wait(delay)
 
@@ -251,6 +281,7 @@ def okx(box,stop):
             status,delay='response parsed',60
         except Exception as exc:
             status,delay=error_label(exc),min(300,max(60,delay*2))
+        mark_health('OKX',status)
         if status!=previous:print('ATLAS LISTING | OKX | '+status,flush=True);previous=status
         stop.wait(delay)
 
@@ -263,6 +294,7 @@ def upbit(box, stop, access, secret):
         try:
             ws = websocket.create_connection(UPBIT_URL,header=['Authorization: Bearer '+jwt(access,secret)],timeout=20,redirect_limit=0)
             ws.send(json.dumps([{'ticket':str(uuid.uuid4())},{'type':'announcement','categories':['trade'],'include_body':True},{'format':'DEFAULT'}]))
+            mark_health('Upbit','connected, awaiting events')
             print('ATLAS LISTING | Upbit | connected, awaiting events',flush=True)
             while not stop.is_set():
                 try: raw = ws.recv()
@@ -275,6 +307,7 @@ def upbit(box, stop, access, secret):
                 delay = 10
                 ingest(box,'Upbit',row)
         except Exception as exc:
+            mark_health('Upbit',error_label(exc))
             print('ATLAS LISTING | Upbit | '+error_label(exc),flush=True)
             delay = min(300,delay*2)
         finally:
@@ -293,14 +326,18 @@ def sender(box,stop,token,chat):
                 if stop.is_set(): break
                 api(token,'sendMessage',chat_id=chat,text=message(e),disable_web_page_preview=True)
                 box.ack(key)
+                mark_health('Telegram','queue checked',event=e['title'],delivered=time.time())
                 if stop.wait(1): break
             for key,e,minutes in box.due(time.time()):
                 if stop.is_set():break
                 text=f'⏰ ATLAS RADAR · {minutes} dakika kala hatırlatma\n'+message(e)
                 api(token,'sendMessage',chat_id=chat,text=text,disable_web_page_preview=True)
                 box.ack_reminder(key,time.time())
+                mark_health('Telegram','queue checked',event=e['title'],delivered=time.time())
                 if stop.wait(1):break
+            mark_health('Telegram','queue checked')
         except Exception as exc:
+            mark_health('Telegram',error_label(exc))
             print('ATLAS LISTING | Telegram | '+error_label(exc),flush=True)
             delay=max(30,min(600,getattr(exc,'retry_after',30) or 30))
         stop.wait(delay)
@@ -314,7 +351,9 @@ def start(stop):
     jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(sender,(box,stop,token,chat))]
     access,secret=os.getenv('ATLAS_UPBIT_ACCESS_KEY',''),os.getenv('ATLAS_UPBIT_SECRET_KEY','')
     if access and secret: jobs.append((upbit,(box,stop,access,secret)))
-    else: print('ATLAS LISTING | Upbit | credentials not configured',flush=True)
+    else:
+        mark_health('Upbit','credentials not configured')
+        print('ATLAS LISTING | Upbit | credentials not configured',flush=True)
     threads=[]
     for fn,args in jobs:
         t=threading.Thread(target=fn,args=args,name='listing-'+fn.__name__,daemon=True);t.start();threads.append(t)
