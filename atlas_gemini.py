@@ -86,7 +86,8 @@ def context_for(question,previous,now):
         item['news_search']={'completed':bool(n.get('ok')),'t':n.get('t')}
         item['news_candidates']=[dict(title=str(v.get('title',''))[:180],url=v['url'],seen=v.get('seen')) for v in (n.get('items') or [])[:3] if safeurl(v.get('url'))]
         if asset in ('EURUSD','GBPUSD'):item['market_note']='FX close-only; no broker OHLC or volume.'
-        item['web_search']=atlas_tavily.research(sym,ctx,'chat')
+        focus='social' if re.search(r'\b(x|twitter|sosyal medya|tweet)\b',question.lower()) else 'general'
+        item['web_search']=atlas_tavily.research(sym,ctx,'chat',focus)
         out.append(item)
     leaders=[]
     for z in agent.candidates(time.time())[:8]:
@@ -153,12 +154,19 @@ def parse(data):
     raise ValueError('no_complete_answer')
 
 def answer(question,history,previous,now,status):
-    if mode()!='enabled':return 'Gemini sohbeti aktif değil. /ajan ile bağlantı durumunu kontrol edebilirsin.',None,None
+    if mode()!='enabled':return 'AI sohbeti aktif değil. /ajan ile bağlantı durumunu kontrol edebilirsin.',None,None
     allowed,used=reserve(now)
     status.update(used24h=used,limit=limit())
     if not allowed:return 'Sohbet istek sınırına ulaşıldı veya son istek çok yakın. Piyasa taraması devam ediyor.',None,None
     selected,public=context_for(question,previous,now)
     text=request(question,history,public)
+    # Attach actual returned source URLs independently of the model's prose.
+    sources=[]
+    for w in [public.get('macro_search',{})]+[v.get('web_search',{}) for v in public.get('markets',[])]:
+        for item in w.get('items',[]):
+            url=item.get('url')
+            if safeurl(url) and url not in sources:sources.append(url)
+    if sources:text=text[:2100]+'\n\nTavily arama kaynakları (teyit gerektirir):\n'+'\n'.join(sources[:3])
     status.update(lastSuccess=time.time(),error=None,provider=provider_health.get('lastProvider','fixture'))
     return text,selected,(history+[dict(role='user',text=question[:1600]),dict(role='model',text=text[:2400])])[-8:]
 
