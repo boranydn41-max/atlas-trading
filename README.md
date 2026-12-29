@@ -125,3 +125,28 @@ yapı nasıl? /ajan komutu Gemini modunu, hatayı ve istek sayısını gösterir
 Model hatası ya da kota durumunda tarama sürer; otomatik raporlar mevcut
 kanıt temelli kurallara geri döner. Model emir göndermez. Başarılı yazılım
 testleri, canlı sağlayıcı erişimi veya piyasa performansı kanıtı değildir.
+
+
+## Atlas 5.3 — free web research bridge
+
+The existing opt-in ATLAS_GEMINI_ENABLED=1 now enables natural-language chat
+through GROQ_API_KEY (preferred GPT-OSS 120B), or GEMINI_API_KEY. Provider errors
+are reported; subsequent requests switch to Gemini during Groq backoff.
+TAVILY_API_KEY adds basic public web search for selected early candidates and
+chat questions. Explicit X/Twitter queries restrict results to indexed X domains.
+No direct X firehose, private posts, or guaranteed coverage is implied.
+Search snippets and publication dates are source candidates, not verified facts.
+Sources and public market context are supplied to the model. Actual URLs returned
+by search are appended to chat replies. Only public asset names, not raw user
+chat text, are sent to the search provider; model providers receive the authorized
+chat history and public research evidence. Do not send secrets or personal data.
+
+Use free-tier accounts only and leave paid usage disabled. Existing shared model
+request cap remains 20/day (up to 8 automatic). Tavily basic searches are capped
+at 28/day, 900/rolling 31 days, 18 automatic/day and 3 automatic/hour. These are
+local attempt limits, not a guarantee of zero bill; provider billing settings,
+other clients and persistent runtime storage determine actual usage.
+No additional key variables are necessary if all three are already present.
+Check /ajan for provider, last successful Tavily search, quota and errors.
+All trading remains PAPER. Live API availability, search quality and deployment
+must be tested separately from fixture-based software tests.
