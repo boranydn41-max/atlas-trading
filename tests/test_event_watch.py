@@ -72,3 +72,33 @@ class EventTest(unittest.TestCase):
 
     def test_without_news(self):
         self.assertIn(SYM, watch.movers((NOW-20,{SYM:'2.9'}),(NOW,{SYM:'3.0'}),NOW,{}))
+
+    def test_cetus_edit(self):
+        from unittest.mock import patch
+        from queue import Queue
+        from threading import Event
+        jobs, stop, sent = Queue(), Event(), []
+        def send(text):
+            sent.append(text)
+            return {'message_id': 42}
+        def edit(mid, text):
+            stop.set()
+            self.assertEqual(mid,42)
+            sent.append(text)
+        watch.scan(self.box, {'CETUS_USDT':(0,'','')}, lambda s:candles(),send,NOW,jobs)
+        self.assertEqual(jobs.qsize(),1)
+        with patch('atlas_agent.context',return_value={'id':'cetus-protocol'}), patch('atlas_agent.search_media',return_value=[dict(title='Cetus Protocol update',url='https://example.org/news')]) as search:
+            watch.enrich(jobs,stop,edit)
+            self.assertEqual(search.call_args.args[0],'cetus protocol')
+        self.assertIn('CETUS_USDT',sent[1])
+        self.assertIn('https://example.org/news',sent[1])
+
+    def test_distinct_states(self):
+        from unittest.mock import patch
+        with patch('atlas_agent.context',return_value={}),patch('atlas_agent.search_media') as search:
+            self.assertIn('kimliği',watch.research(SYM,NOW)[0])
+            search.assert_not_called()
+        with patch('atlas_agent.context',return_value={'id':'magma'}),patch('atlas_agent.search_media',return_value=[]) as search:
+            self.assertIn('bulunamadı',watch.research(SYM,NOW)[0])
+            search.side_effect=TimeoutError()
+            self.assertIn('tamamlanamadı',watch.research(SYM,NOW)[0])

@@ -77,7 +77,50 @@ def targets(box, events, now, active):
     return result
 
 
-def scan(box, watches, fetch, send, now):
+def research(symbol, now, blocked_until=0):
+    import atlas_agent as agent
+    ctx = agent.context(symbol, now)
+    if not ctx.get('id'):
+        return 'Proje kimliği doğrulanamadı. Haber araması yapılmadı.', blocked_until
+    name = ctx.get('profile', {}).get('name') or ctx['id'].replace('-', ' ')
+    if len(' '.join(re.findall('[A-Za-z0-9]+', name))) < 4:
+        return 'Proje adı arama için fazla kısa.', blocked_until
+    cached = ctx.get('media') or {}
+    if cached.get('ok') and cached.get('items'):
+        items = cached['items']
+    elif now < blocked_until:
+        return 'GDELT erişimi beklemede. Tarama tamamlanamadı.', blocked_until
+    else:
+        try:
+            items = agent.search_media(name, now)
+        except Exception as exc:
+            if getattr(exc, 'code', None) in (401,403,429):
+                blocked_until = now + 300
+            return f'{name} · GDELT taraması tamamlanamadı.', blocked_until
+    if not items:
+        return f'{name} · GDELT son 24 saat sonuçlarında proje adıyla eşleşen başlık bulunamadı.', blocked_until
+    item = items[0]
+    return (f"{name} · GDELT haber adayı (son 24 saat)\n{item['title']}\n"
+            f"{item['url']}\nFiyat hareketiyle bağlantısı doğrulanmadı."), blocked_until
+
+
+def enrich(jobs, stop, edit):
+    from queue import Empty
+    blocked = 0
+    while not stop.is_set():
+        try:
+            symbol, mid, header = jobs.get(timeout=1)
+        except Empty:
+            continue
+        try:
+            result, blocked = research(symbol, time.time(), blocked)
+            edit(mid, header + result + '\nİşlem sinyali değildir.')
+        except Exception as exc:
+            print('ATLAS movement research failed', symbol, type(exc).__name__, flush=True)
+        stop.wait(6)
+
+
+def scan(box, watches, fetch, send, now, jobs=None):
     for symbol, (since, source, url) in watches.items():
         if not re.fullmatch('[A-Z0-9]{1,24}_USDT', symbol):
             continue
@@ -92,11 +135,18 @@ def scan(box, watches, fetch, send, now):
             t, price, change, ratio, live = hit
             state = 'açık mum' if live else 'kapanmış mum'
             note = 'Sembol eşleşmesi, nedensellik ve token kimliği teyitsiz. ' if since else ''
-            send(f'⚡ {symbol} · Gate 1 dk · {state}\n'
-                 f'{price:.8g} USDT · +%{change:.2f} · Hacim {ratio:.2f}× (önceki 20 dk)\n'
-                 f'{source} · {url}\n{note}İşlem sinyali değildir.')
+            header = (f'⚡ {symbol} · Gate 1 dk · {state}\n'
+                      f'{price:.8g} USDT · +%{change:.2f} · Hacim {ratio:.2f}× (önceki 20 dk)\n')
+            detail = f'{source} · {url}\n{note}' if since else 'Fiyat ve hacim alarmı. Kayıtlı duyuru eşleşmesi yok.\n'
+            receipt = send(header + detail + 'İşlem sinyali değildir.')
             with box.db() as db:
                 db.execute('INSERT OR REPLACE INTO movement VALUES (?,?)', (symbol, now))
+            if not since and jobs is not None and receipt:
+                from queue import Full
+                try:
+                    jobs.put_nowait((symbol, receipt['message_id'], header))
+                except Full:
+                    print('ATLAS movement research queue full', symbol, flush=True)
             print('ATLAS movement sent', symbol, t, flush=True)
         except Exception as exc:
             print('ATLAS movement failed', symbol, type(exc).__name__, flush=True)
@@ -127,8 +177,16 @@ def worker(box, stop, token, chat):
         return market.get(f'candlesticks?contract={symbol}&interval=1m&limit=22')
 
     def send(text):
-        atlas_telegram.api(token, 'sendMessage', chat_id=chat, text=text, disable_web_page_preview=True)
+        return atlas_telegram.api(token, 'sendMessage', chat_id=chat, text=text, disable_web_page_preview=True)
 
+    def edit(mid, text):
+        atlas_telegram.api(token, 'editMessageText', chat_id=chat, message_id=mid,
+                           text=text, disable_web_page_preview=True)
+
+    from queue import Queue
+    from threading import Thread
+    jobs = Queue(maxsize=20)
+    Thread(target=enrich, args=(jobs, stop, edit), daemon=True).start()
     while not stop.is_set():
         try:
             now = time.time()
@@ -139,14 +197,14 @@ def worker(box, stop, token, chat):
                 candidates = movers(previous, current, now, candidates)
                 previous = current
                 for symbol in candidates.keys() & active:
-                    watches.setdefault(symbol, (0, 'Hızlı hareket', 'haber eşleşmedi'))
+                    watches.setdefault(symbol, (0, 'Hızlı hareket', ''))
                 for symbol in sorted(watches, key=lambda s: last.get(s, 0))[:10]:
                     if stop.is_set():
                         return
                     if time.time()-last.get(symbol, 0) < 10:
                         continue
                     last[symbol] = time.time()
-                    scan(box, {symbol: watches[symbol]}, fetch, send, last[symbol])
+                    scan(box, {symbol: watches[symbol]}, fetch, send, last[symbol], jobs)
                     stop.wait(.25)
         except Exception as exc:
             print('ATLAS movement worker', type(exc).__name__, flush=True)
