@@ -539,6 +539,24 @@ def run(status):
             file=None
         if file and not signal and not key.startswith('research/') and len(item['text'].encode('utf-16-le'))//2>1000:
             file=None
+        if key.startswith('research/major/'):
+            # Telegram has no idempotency key. On an ambiguous timeout or restart,
+            # prefer not repeating the identical major observation.
+            import hashlib
+            fingerprint=hashlib.sha256(item['text'].encode('utf8')).hexdigest()
+            with lock:
+                attempts=state.setdefault('majorDeliveryAttempts',{})
+                t=time.time()
+                attempts={k:v for k,v in attempts.items() if 0<=t-v<3600}
+                if fingerprint in attempts:
+                    state['pending'].pop(key,None)
+                    status['suppressedMajorDuplicate']=key
+                    state['majorDeliveryAttempts']=attempts
+                    save()
+                    return
+                attempts[fingerprint]=t
+                state['majorDeliveryAttempts']=attempts
+                save()
         try:
             if item.get('signal'):
                 import atlas_visual
@@ -555,6 +573,11 @@ def run(status):
             elif file:result=tg.api(token,'sendPhoto',chat_id=chat,caption=item['text'],photo=file.read_bytes())
             else:result=tg.api(token,'sendMessage',chat_id=chat,text=item['text'],**({'parse_mode':'HTML','link_preview_options':{'is_disabled':True}} if item.get('rich') else {}))
         except tg.BotError as exc:
+            # Explicit rate-limit response means Telegram rejected the request.
+            if key.startswith('research/major/') and 'HTTP 429' in str(exc):
+                with lock:
+                    state.get('majorDeliveryAttempts',{}).pop(fingerprint,None)
+                    save()
             if 'HTTP 400 ' in str(exc):
                 with lock:
                     if file and not signal:
@@ -916,6 +939,7 @@ def run(status):
                         blocked(symbol,atlas_agent.gate_reason(row,z,now,ctx,news) or 'report_not_ready')
                         continue
                     text=text.replace('ARAŞTIRILMIŞ ERKEN MOMENTUM','KURAL TABANLI ERKEN ARAŞTIRMA',1)
+                    text=text.replace('ERKEN MOMENTUM · HABER TEYİTSİZ','ERKEN ARAŞTIRMA · HABER TEYİTSİZ',1)
                     if atlas_gemini.auto_enabled():
                         model_text=atlas_gemini.auto_get(symbol,row['bar'],now)
                         if model_text:
