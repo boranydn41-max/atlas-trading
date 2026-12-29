@@ -21,7 +21,7 @@ def reserve(now,kind):
         data=json.loads(LEDGER.read_text()) if LEDGER.exists() else {'calls':[]}
         calls=[x for x in data['calls'] if 0<=now-x['t']<31*86400]
         day=[x for x in calls if now-x['t']<86400]
-        if len(calls)>=900 or len(day)>=28 or (kind=='auto' and sum(x['kind']=='auto' for x in day)>=18):
+        if len(calls)>=900 or len(day)>=28 or (kind=='auto' and (sum(x['kind']=='auto' for x in day)>=18 or sum(x['kind']=='auto' and now-x['t']<3600 for x in day)>=3)):
             return False,len(day),len(calls)
         calls.append(dict(t=now,kind=kind))
         storage.atomic(LEDGER,dict(calls=calls))
@@ -36,7 +36,9 @@ def query_for(symbol,identity,kind='chat'):
     name=p.get('name') or str(identity.get('id') or '').replace('-',' ')
     name=' '.join(re.findall(r'[A-Za-z0-9]+',name))[:100]
     if not name and kind=='auto':return None
-    subject=('"'+name+'" '+asset) if name else asset+' cryptocurrency Gate USDT'
+    majors={'BTC':'Bitcoin','ETH':'Ethereum','XRP':'XRP Ripple','XAU':'gold XAUUSD','XAG':'silver XAGUSD','EURUSD':'EUR USD forex','GBPUSD':'GBP USD forex'}
+    subject=('"'+name+'" '+asset) if name else majors.get(asset,asset+' cryptocurrency Gate USDT')
+    if asset in ('XAU','XAG','EURUSD','GBPUSD'):return subject+' latest macro economic data central bank news last 24 hours'
     return subject+' latest official announcement partnership listing unlock news X posts last 24 hours'
 
 def parse(data):
@@ -58,37 +60,40 @@ def parse(data):
         if len(out)>=5:break
     return out
 
-def request(q):
+def request(q,focus='general'):
     body=dict(query=q,search_depth='basic',auto_parameters=False,max_results=5,
-              time_range='week',include_answer=False,include_raw_content=False)
+              time_range='week',include_published_date=True,include_answer=False,include_raw_content=False)
+    if focus=='social':body['include_domains']=['x.com','twitter.com']
     req=Request('https://api.tavily.com/search',json.dumps(body).encode(),method='POST',headers={'Content-Type':'application/json'})
     req.add_unredirected_header('Authorization','Bearer '+os.environ['TAVILY_API_KEY'].strip())
     with build_opener(NoRedirect).open(req,timeout=15) as r:raw=r.read(1000001)
     if len(raw)>1000000:raise ValueError('response_size')
     return parse(json.loads(raw))
 
-def get(symbol,now):
-    with lock:z=cache.get(symbol)
+def get(symbol,now,focus='general'):
+    key=symbol if focus=='general' else symbol+':X'
+    with lock:z=cache.get(key)
     return z if z and 0<=now-z['t']<900 else {}
 
-def research(symbol,identity,kind='chat'):
+def research(symbol,identity,kind='chat',focus='general'):
     now=time.time()
-    z=get(symbol,now)
-    if z:return z
+    key=symbol if focus=='general' else symbol+':X'
+    z=get(symbol,now,focus)
+    if z and z.get('identity')==identity.get('id'):return z
     if not enabled():return {}
     q=query_for(symbol,identity,kind)
     if not q:return {}
     with lock:
-        if symbol in busy or now-attempts.get(symbol,0)<180 or now<health.get('retryAt',0):return {}
-        attempts[symbol]=now
-        busy.add(symbol)
+        if key in busy or now-attempts.get(key,0)<180 or now<health.get('retryAt',0):return {}
+        attempts[key]=now
+        busy.add(key)
     try:
         allowed,day,month=reserve(now,kind)
         health.update(used24h=day,used31d=month)
         if not allowed:return {}
-        rows=request(q)
+        rows=request(q,focus)
         z=dict(t=time.time(),ok=True,items=rows,identity=identity.get('id'),query=q)
-        with lock:cache[symbol]=z
+        with lock:cache[key]=z
         health.update(lastSuccess=z['t'],lastSymbol=symbol,lastCount=len(rows),error=None)
         return z
     except Exception as e:
@@ -97,7 +102,7 @@ def research(symbol,identity,kind='chat'):
         return {}
     finally:
         with lock:
-            busy.discard(symbol)
+            busy.discard(key)
             for k,v in list(cache.items()):
                 if now-v['t']>3600:cache.pop(k,None)
             for k,t in list(attempts.items()):
@@ -109,10 +114,12 @@ def worker(status):
         now=time.time()
         if enabled():
             # Search current candidates before retained ones, without requiring technical qualification.
-            for z in a.research_candidates(now):
+            candidates=a.research_candidates(now)
+            candidates=sorted(candidates,key=lambda z:(not bool(z.get('acceleration')),attempts.get(z['symbol'],0)))
+            for z in candidates:
                 s=z['symbol']
                 ctx=a.context(s,now)
-                if not ctx.get('id') or get(s,now) or now-attempts.get(s,0)<900:continue
+                if not ctx.get('id') or get(s,now) or now-attempts.get(s,0)<3600:continue
                 research(s,ctx,'auto')
                 break
         status['tavily']=dict(health,enabled=enabled(),cached=len(cache),t=time.time())
