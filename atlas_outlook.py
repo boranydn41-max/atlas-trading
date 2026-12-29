@@ -24,6 +24,19 @@ def valid(f,n,now):
                     for k in ('trend','rsi','c','support','resistance','rv')))
 
 
+def complete(d,now):
+    rest=(d or {}).get('GateREST',{})
+    return all(valid(rest.get(a+'_USDT'+str(n)),n,now) for a in CORE for n in LABEL)
+
+
+def missing_reason(asset,n,f,d,now):
+    code=d.get('status',{}).get(asset+'_USDT'+str(n))
+    if code:return ' · '+str(code)[:90]
+    if f and isinstance(f.get('t'),(int,float)):
+        return ' · son kapanış '+datetime.fromtimestamp(f['t'],TR).strftime('%H:%M TSİ')+' (eski veya eksik)'
+    return ' · henüz geçerli kapanış yok'
+
+
 def describe(f,n):
     text = [f"{LABEL[n]} {ARROW.get(f['trend'],'?')} · {f['c']:.7g} · RSI {f['rsi']:.1f} · hacim {f['rv']:.2f}×"]
     b = f.get('bandState')
@@ -36,6 +49,8 @@ def describe(f,n):
     side = f.get('choch') or f.get('bos')
     structure = ('CHoCH' if f.get('choch') else 'BOS')+ARROW[side] if side else 'Yeni kırılım yok'
     text.append(f"{structure} · önceki 20 mum {f['support']:.7g}–{f['resistance']:.7g}")
+    if f.get('fib') and len(f['fib'])==3:
+        text.append('Fib 0.382/0.5/0.618 (20 mum aralığı): '+ ' / '.join(f'{x:.7g}' for x in f['fib']))
     if f.get('fvg'):
         direction,low,high = f['fvg'][-1]
         text.append(f"FVG{ARROW[direction]} {low:.7g}–{high:.7g}")
@@ -68,7 +83,7 @@ def report(asset,d,now,compact=False):
     lines=[asset+' · Gate USDT '+('metal vekil kontratı' if asset in ('XAU','XAG') else 'vadeli')+' · kapanışlar']
     for n,f in frames.items():
         if not valid(f,n,now):
-            lines.append(LABEL[n]+' · güncel veri bekleniyor')
+            lines.append(LABEL[n]+' · güncel veri bekleniyor'+missing_reason(asset,n,f,d,now))
         elif compact:
             b=f.get('bandState',{})
             lines.append(describe(f,n).splitlines()[0]+(' · BB sıkışması' if b.get('squeeze') else '')+
