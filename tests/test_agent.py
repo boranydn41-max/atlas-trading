@@ -21,6 +21,17 @@ class AgentTests(unittest.TestCase):
         self.assertIsNone(report(row,dict(z,day=300),now,ctx))
         row['micro']['cvd']=-100
         self.assertIsNone(report(row,z,now,ctx))
+    def test_strong_early_evidence_without_news_access(self):
+        now=100000
+        row=dict(symbol='BANK_USDT',checked=now-10,frames={'5m':dict(t=now-60,rv=3,rsi=65),'15m':dict(t=now-300,rsi=60,adx=24,trend=1)},micro=dict(flowTime=now-2,cvd=100,samples=35,spotTime=now-2,spotDelta=50))
+        z=dict(symbol='BANK_USDT',day=18,price=.1,liquid=True,acceleration=True)
+        ctx=dict(id='test-project',profile=dict(name='Test Project',description='Protocol fixture'),media=dict(ok=False,t=now-20))
+        result=report(row,z,now,ctx)
+        self.assertIn('HABER TEYİTSİZ',result)
+        self.assertIn('Haber taraması tamamlanmadı',result)
+        self.assertIsNone(report(row,z,now,{}))
+        row['frames']['15m']['trend']=-1
+        self.assertIsNone(report(row,z,now,ctx))
     def test_sui_identity(self):
         self.assertEqual(identity('sui','0xabc::coin::COIN'),identity('sui','0x'+'abc'.zfill(64)+'::coin::COIN'))
         self.assertIsNone(identity('sui','MAGMA'))
