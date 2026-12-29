@@ -23,6 +23,8 @@ def stamp(value):
 
 
 def trusted(source, url):
+    if source == 'Binance':
+        return bool(re.fullmatch(r'https://www\.binance\.com/en/support/announcement/detail/[a-f0-9]{32}', url or ''))
     try:
         u = urlsplit(url)
         hosts = {'Upbit': {'upbit.com', 'www.upbit.com'}, 'Bithumb': {'feed.bithumb.com'}, 'Bybit': {'announcements.bybit.com'}, 'OKX': {'www.okx.com','okx.com'}, 'Gate': {'www.gate.com'}}
@@ -89,7 +91,16 @@ def normalize(source, row, now):
         if not title or re.search(r'에어드랍|에어드롭|이벤트', title, re.I):
             return None
         kind='listing'
-        if source == 'Upbit':
+        if source == 'Binance':
+            if re.search(r'\b(?:delist\w*|suspend\w*|postpone\w*|cancel\w*|remove\w*)\b',title,re.I):
+                return None
+            if not re.search(r'\b(?:will list|to list|new listing|will launch|launches)\b',title,re.I):
+                return None
+            ident = row['code']
+            url = 'https://www.binance.com/en/support/announcement/detail/' + ident
+            first = revised = int(row['releaseDate']) // 1000
+            updated = False
+        elif source == 'Upbit':
             if row.get('type') != 'announcement' or row.get('category') != 'trade':
                 return None
             if row.get('event_type') not in ('CREATED', 'UPDATED'):
@@ -140,6 +151,9 @@ def normalize(source, row, now):
         if not ident or not trusted(source, url) or not -30 <= now-revised <= MAX_AGE:
             return None
         symbols = explicit_symbols(title)
+        if source == 'Binance':
+            symbols += sorted(set(re.findall(r'\b([A-Z0-9]{2,20})USDT\b',title))-set(symbols))
+            if not symbols:return None
         revision = hashlib.sha256(f'{revised}|{title}'.encode()).hexdigest()
         return dict(source=source, ident=ident, revision=revision, title=title, url=url,
                     first=first, revised=revised, updated=updated, symbols=symbols, kind=kind,
@@ -377,6 +391,8 @@ def start(stop):
     if not token or not chat.isdecimal(): return []
     box = Outbox(Path('runtime')/'listing_radar.sqlite')
     jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(gate_cache,(box,stop)),(sender,(box,stop,token,chat))]
+    import atlas_event_watch as watch
+    jobs.extend([(watch.binance,(box,stop)),(watch.worker,(box,stop,token,chat))])
     access,secret=os.getenv('ATLAS_UPBIT_ACCESS_KEY',''),os.getenv('ATLAS_UPBIT_SECRET_KEY','')
     if access and secret: jobs.append((upbit,(box,stop,access,secret)))
     else: print('ATLAS LISTING | Upbit | credentials not configured',flush=True)

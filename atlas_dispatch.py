@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
+HELP='/piyasa /yarin /prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
 
 
 def research_delivery_state(state,now):
@@ -162,6 +162,9 @@ def command(m,chat,now):
 
 
 def answer(cmd,arg,d,now):
+    if cmd in ('/piyasa','/yarin'):
+        import atlas_brief
+        return ui.esc(atlas_brief.agenda(now) if cmd=='/yarin' else atlas_brief.note(now)[0])
     if cmd=='/yardim':return HELP
     if cmd=='/strateji':
         import atlas_validation
@@ -902,6 +905,12 @@ def run(status):
                 else:audit(state,key,msg,now)
         import atlas_global
         atlas_global.drain(put,now)
+        try:
+            import atlas_brief
+            atlas_brief.tick(now,d,put)
+            status.pop('briefError',None)
+        except Exception as exc:
+            status['briefError']=type(exc).__name__
         import atlas_agent,atlas_catalyst,atlas_discovery,atlas_social,atlas_llm,atlas_gemini
         candidates=atlas_agent.candidates(now)
         for z in candidates:

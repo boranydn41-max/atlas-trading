@@ -160,3 +160,17 @@ must be tested separately from fixture-based software tests.
 - No LLM call is required for these alerts. No automatic orders. HTTP availability is not proof of actual delivery. Other exchanges and title formats are not yet comprehensively supported.
 - OMO watch is a separate research message based on closed Gate proxy bars, 1H EMA20/50, 15m structure, and subsequent 5m retest. Broker spreads, size, account state, rules/add-ons and news restrictions still need manual verification; no real Maven positions or orders are read. FX currently supplies closes only, so no OHLC retest is inferred. No strategy profitability claim.
 - Test: python -m unittest discover -s tests -p test_listing_omo.py -v
+
+### Haber sonrası 1 dakikalık hareket radarı
+
+ATLAS_LISTING_RADAR=1 ve mevcut özel Telegram ayarları ile çalışır. Binance CMS 48 katalog kontrolü 30 saniye hedefler. Hatalarda aralık uzar. Yeni duyuru bildirimi için mevcut 15 dakikalık tazelik sınırı geçerlidir. Eski veya eksik kaynaklar duyuru kaybına yol açabilir. Upbit anahtar gerektirir.
+
+Kaydedilen listelemeler ve atlas_catalyst tarafından eşlenen haberler (CoinDesk ve Cointelegraph ortaklık haberleri dahil) 12 saat izlenir. Gate aktif USDT vadeli kontratı gerekir. Haber gelmese de art arda iki geniş tarama arasında en az %1,5 artış görülen kontratlar 90 saniye izlenir. Hedef kontrol aralığı 10 saniye olup yoğunluk ve API gecikmesine bağlıdır. Haberle aynı dakikadaki mum haber öncesi hareketi de içerebilir.
+
+Açık veya son kapanmış 1 dk mumda açılışa göre en az %2 artış ve önceki 20 kesintisiz dakikanın ortalamasına göre en az 2 kat kontrat hacmi aranır. Yeni haber yoksa aynı sembole 15 dakika içinde tekrar bildirim gönderilmez. Açık mum geri dönebilir. Eşikler deneysel, işlem emri verilmez. Loglarda ATLAS movement sent, ATLAS movement failed ve ATLAS Binance CMS aranabilir.
+
+### Piyasa özeti
+
+/piyasa güncel Gate BTC ve ETH vadeli fiyatlarını, yaklaşık 15 dakikalık hareketleri ve son saatteki doğrulanmış haberlerden olası etkileri gösterir. /yarin Türkiye saatine göre ertesi günün ABD BLS takvimini ve kaydedilmiş saatli açılışları listeler. Kapsam tüm ekonomi takvimi değildir.
+
+Fiyat varsa saat başlarında özet, 21.00 TSİ civarında ertesi günün takvimi gönderilir. Saat başı özet penceresi dışında BTC 15 dakikada iki yönde de en az %1,5 değişirse yarım saatlik zaman dilimi başına bir ek uyarı kuyruklanır. Fiyat geçmişi yeniden başlatmada sıfırlanır. Bu özetler model anahtarı gerektirmez.

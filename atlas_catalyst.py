@@ -45,6 +45,9 @@ def classify(item,pool,names,now):
     assets={v for group in matches for v in group if v and v not in ('USD','USDT','USDC','EUR','KRW')}
     out=[]
     normalized=' '.join(re.findall(r'[a-z0-9]+',title.lower()))
+    if src in MEDIA and not assets:
+        # Accept the mapped project name plus an explicit uppercase ticker.
+        assets = {a for a in names if len(a) >= 2 and re.search(r'\b'+re.escape(a)+r'\b',title)}
     for asset in sorted(assets):
         sym=asset+'_USDT'
         if 'future' not in pool.get(sym,{}):continue

@@ -51,6 +51,7 @@ ASSETS = dict(zip(
 TIMES = (1,5,15,30,60)
 ROOT = Path('runtime')
 active = {}
+recent = ()
 outbox = {}
 health = {}
 
@@ -290,7 +291,7 @@ def worker(status):
     import atlas_discovery as discovery
     import atlas_telegram as tg
     from collections import deque
-    global active
+    global active, recent
     path=ROOT/'global_news.json'
     try:
         saved=json.loads(path.read_bytes())
@@ -346,6 +347,7 @@ def worker(status):
                     symbol=asset+'_USDT'
                     focus[symbol]=max(focus.get(symbol,0),e['published'])
             active=focus
+            recent=tuple(live)
             for e in live:
                 before=len(e['observations'])
                 n=track(e,now,quotes)

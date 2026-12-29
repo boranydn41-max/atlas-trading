@@ -325,12 +325,13 @@ def rank(rows,now):
 import threading
 universe=(0,{})
 contract_index=(0,set())
+movement_quotes=(0,{})
 scan_lock=threading.Lock()
 tracking={}
 traffic=Counter()
 
 def wide(status,err):
-    global universe
+    global universe, movement_quotes
     old={}
     cycles=0
     while True:
@@ -349,6 +350,8 @@ def wide(status,err):
                 rejected.extend(('future/'+s,'ticker missing') for s in sorted(active-quoted))
                 rejected.extend(('future/'+str(s),'inactive/unsupported') for s in quoted-active)
                 futures=[z for z in futures if z.get('contract') in active]
+            if verified and futures:
+                movement_quotes = (time.time(), {z['contract']:z.get('last') for z in futures})
             pool=screen(spot,futures,old,time.time(),rejected)
             status['perpetuals']=dict(verified=verified,active=len(active),eligible=sum('future' in a for a in pool.values()))
             import atlas_flow
