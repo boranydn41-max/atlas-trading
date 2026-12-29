@@ -88,3 +88,64 @@ def observations(d,now):
                   'Maliyet sonrası R/R ve lot: manuel kontrol.')
         text+='\nGate vekil fiyatı · Maven kotasyonu değil. Gerçek hesap ve haber koşulları teyitsiz. Emir değil.'
         yield f'research/omo/{asset}/{p["stage"]}/{p["bar"]}/{p["side"]}',text
+
+
+def register(book,uid,d,now):
+    """Keep at most one reference watch per asset. Not an order or paper fill."""
+    if uid in book:return True
+    parts=uid.split('/')
+    if len(parts)!=6 or parts[:2]!=['research','omo'] or parts[3]!='retest':return False
+    asset=parts[2]
+    if asset not in ASSETS:return False
+    if any(p.get('asset')==asset for p in book.values()):return False
+    p=watch(d.get('GateREST',{}),asset,now)
+    if not p or p['stage']!='retest' or uid!=f'research/omo/{asset}/retest/{p["bar"]}/{p["side"]}':return False
+    book[uid]=dict(p,asset=asset,created=now,highest=0)
+    return True
+
+
+def followups(book,sent,d,now):
+    """Observe fresh executable-side proxy quotes after actual message delivery.
+    Report observed levels, never pretend execution, fill, realized P/L or full tick coverage."""
+    for uid,p in list(book.items()):
+        delivered=sent.get(uid)
+        if not isinstance(delivered,(int,float)):
+            if now-p['created']>300:book.pop(uid,None)
+            continue
+        if now-delivered>=3600:
+            book.pop(uid,None)
+            yield uid+'/end',f'⌛ ATLAS OMO | {p["asset"]}/USD\n60 dk referans takibi bitti. Gerçek pozisyon bilgisi yok.'
+            continue
+        q=d.get('GateWS',{}).get(p['asset']+'_USDT',{})
+        ts=q.get('book_ticker')
+        px=q.get('bid' if p['side']>0 else 'ask')
+        if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in (ts,px)) or px<=0:continue
+        if not (delivered<=ts<=now and now-ts<10 and ts>p.get('lastQuote',0)):continue
+        p.update(lastQuote=ts,lastPrice=px)
+        side,entry,sl,target=(p[k] for k in ('side','reference','stop','target'))
+        if side*(px-sl)<=0:
+            book.pop(uid,None)
+            yield uid+'/sl',f'🛑 ATLAS OMO | {p["asset"]}/USD\nSL referansına ulaşıldı: {px:.8g}\nSeviye: {sl:.8g} · Gate gözlemi, işlem sonucu değil.'
+            continue
+        dist=abs(entry-sl)
+        levels=(entry+side*dist,entry+side*2*dist,target)
+        crossed=max((i for i,level in enumerate(levels,1) if side*(px-level)>=0),default=0)
+        if crossed>p['highest']:
+            p['highest']=crossed
+            if crossed==3:book.pop(uid,None)
+            yield uid+f'/tp{crossed}',f'🎯 ATLAS OMO | {p["asset"]}/USD\nTP{crossed} referansı görüldü: {px:.8g}\nSeviye: {levels[crossed-1]:.8g} · Gate gözlemi, gerçekleşen kâr değil.'
+
+
+def tracking_summary(book,sent,now):
+    lines=['📡 ATLAS | OMO REFERANS TAKİBİ','━━━━━━━━━━━━━━']
+    for uid,p in book.items():
+        delivery=sent.get(uid)
+        age=now-p.get('lastQuote',0)
+        current=f'{p["lastPrice"]:.8g} · {int(age)} sn önce' if 'lastPrice' in p and 0<=age<10 else 'güncel kotasyon bekleniyor'
+        if not delivery:current='Telegram teslimatı bekleniyor'
+        lines.append(f'{p["asset"]}/USD · {"LONG" if p["side"]>0 else "SHORT"}')
+        lines.append(f'Giriş {p["reference"]:.8g} | SL {p["stop"]:.8g} | TP3 {p["target"]:.8g}')
+        lines.append('Son fiyat: '+current)
+    if not book:lines.append('Aktif referans takibi yok.')
+    lines.append('Gate vekil fiyatı; gerçek Maven işlemi değildir.')
+    return '\n'.join(lines)
