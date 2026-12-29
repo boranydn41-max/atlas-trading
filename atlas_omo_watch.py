@@ -66,12 +66,25 @@ def observations(d,now):
         if asset.endswith('USD'):continue
         p=watch(rest,asset,now)
         if not p:continue
-        direction='YUKARI' if p['side']>0 else 'AŞAĞI'
-        text=f'📋 <b>ATLAS OMO · {asset} · {direction}</b>\n1H EMA20/50 uyumlu · 15m kırılım {p["level"]:.8g}\n'
+        direction='LONG' if p['side']>0 else 'SHORT'
         if p['stage']=='watch':
-            text+='5m kapanış retest teyidi bekleniyor.'
+            text=(f'👀 <b>ATLAS OMO | {asset}/USD | {direction} TAKİP</b>\n'
+                  f'━━━━━━━━━━━━━━\n15M kırılım: {p["level"]:.8g}\n'
+                  '1H EMA20/50 uyumlu · 5M retest bekleniyor.\n'
+                  'Giriş, SL ve TP henüz oluşmadı.')
         else:
-            text+=f'5m kapanmış retest gözlendi · referans {p["reference"]:.8g}\nYapısal geçersizlik {p["stop"]:.8g} · 2.5R teorik seviye {p["target"]:.8g}\n'
-            text+='Kişisel planlanan risk 5 USD; net 2R, gerçek spread, lot ve maliyet manuel doğrulanmalı.'
-        text+='\nGate USDT vekil veri; Maven kotasyonu değil. OMO fazı, günlük zarar, M2 ve haber koşulları doğrulanmadı. İşlem emri değildir.'
+            entry,sl,tp=p['reference'],p['stop'],p['target']
+            dist=abs(entry-sl)
+            t1=entry+p['side']*dist
+            t2=entry+p['side']*2*dist
+            text=(f'{"🟢" if p["side"]>0 else "🔴"} <b>ATLAS OMO | {asset}/USD | {direction} ARAŞTIRMA</b>\n'
+                  '━━━━━━━━━━━━━━\n1H trend · 15M BOS · 5M retest ✓\n'
+                  f'🎯 Referans giriş: {entry:.8g}\n'
+                  f'🛑 SL: {sl:.8g} | %{100*dist/entry:.2f}\n'
+                  f'🥉 TP1: {t1:.8g} | %{100*dist/entry:.2f}\n'
+                  f'🥈 TP2: {t2:.8g} | %{200*dist/entry:.2f}\n'
+                  f'🥇 TP3: {tp:.8g} | %{100*abs(tp-entry)/entry:.2f}\n'
+                  '⚖️ Brüt R/R 1:2.5 · planlanan risk 5 USD\n'
+                  'Maliyet sonrası R/R ve lot: manuel kontrol.')
+        text+='\nGate vekil fiyatı · Maven kotasyonu değil. Gerçek hesap ve haber koşulları teyitsiz. Emir değil.'
         yield f'research/omo/{asset}/{p["stage"]}/{p["bar"]}/{p["side"]}',text
