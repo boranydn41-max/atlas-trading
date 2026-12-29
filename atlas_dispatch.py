@@ -364,7 +364,7 @@ def run(status):
                 continue
             now=time.time()
             if cmd=='/ajan':
-                import atlas_llm,atlas_gemini,atlas_tavily
+                import atlas_llm,atlas_gemini,atlas_tavily,atlas_event_watch
                 info=status.get('llmAgent',{}).copy()
                 a=status.get('agentResearch',{})
                 cohort=status.get('researchCohort',{})
@@ -376,6 +376,8 @@ def run(status):
                     'Sürüm: '+str(snapshot.get('build','snapshot yok')),
                     'AI sohbet: '+atlas_gemini.mode()+' · '+atlas_gemini.provider(),
                     'Son başarılı model: '+str(atlas_gemini.provider_health.get('lastProvider','yok')),
+                    'Bağımsız erken radar: '+str(atlas_event_watch.rapid_health.copy())[:500],
+                    'Bağımsız haber radarı: '+str(atlas_event_watch.catalyst_health.copy())[:350],
                     'Groq hata: '+str(atlas_gemini.provider_health.get('groqError') or 'yok')+' · '+str(atlas_gemini.provider_health.get('groqReason') or '-'),
                     'Gemini erişim: '+str(atlas_gemini.provider_health.get('geminiError') or 'yok')+' · '+str(atlas_gemini.provider_health.get('geminiReason') or '-'),
                     'Derin tarama hataları: '+str(status.get('deepErrors',{}))[:200],
