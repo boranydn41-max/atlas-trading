@@ -192,11 +192,111 @@ def scan(box, watches, fetch, send, now, jobs=None):
             print('ATLAS movement failed', symbol, type(exc).__name__, flush=True)
 
 
+def rapid_candidates(previous, current, now):
+    """Broad quote changes nominate candidates; quotes alone never confirm."""
+    old, before = previous
+    stamp, after = current
+    if not (0 <= now-stamp < 45 and 5 <= stamp-old <= 60):
+        return []
+    hits = []
+    for symbol, raw in after.items():
+        try:
+            base, price = float(before.get(symbol)), float(raw)
+            if not all(math.isfinite(x) and x > 0 for x in (base,price)):
+                continue
+            move = 100*(price/base-1)
+            if abs(move)>=1.5:
+                hits.append((symbol,abs(move)))
+        except (ValueError,TypeError):
+            continue
+    return sorted(hits,key=lambda x:-x[1])
+
+
+def rapid_detect(rows, now):
+    """Compare closed 1m/5m/15m returns with preceding 20m average volume."""
+    end = int(now//60)*60
+    try:
+        bars = {int(r['t']):r for r in rows}
+        for n,threshold in ((1,2),(5,5),(15,10)):
+            ts = list(range(end-(20+n)*60,end,60))
+            if any(t not in bars for t in ts):
+                continue
+            vols = [float(bars[t]['v']) for t in ts]
+            opening = float(bars[ts[20]]['o'])
+            close = float(bars[ts[-1]]['c'])
+            if not all(math.isfinite(v) and v>=0 for v in vols) or not all(
+                    math.isfinite(x) and x>0 for x in (opening,close)):
+                continue
+            baseline = sum(vols[:20])/20
+            if not baseline:
+                continue
+            ratio = sum(vols[20:])/n/baseline
+            change = 100*(close/opening-1)
+            if abs(change)>=threshold and ratio>=2:
+                return end,n,close,change,ratio
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return None
+
+
+def rapid_scan(box,symbol,fetch,send,now,jobs=None):
+    """Independent observational alert, never sets qualified or authorizes entry."""
+    if not re.fullmatch('[A-Z0-9]{1,24}_USDT',symbol):
+        return
+    with box.db() as db:
+        prior=db.execute('SELECT ts FROM rapid_movement WHERE symbol=?',(symbol,)).fetchone()
+    if prior and now-prior[0]<900:
+        return
+    hit=rapid_detect(fetch(symbol),now)
+    if not hit:
+        return
+    _,n,price,change,ratio=hit
+    header=(f'⚡ ERKEN HAREKET · {symbol} · Gate {n} dk (kapalı mum)\n'
+            f'{price:.8g} USDT · %{change:+.2f} · Göreceli hacim {ratio:.2f}×\n'
+            'Haber teyidi beklenmedi; hareketin nedeni ve devamı bilinmiyor.\n')
+    receipt=send(header+'İşlem sinyali değildir.')
+    with box.db() as db:
+        db.execute('INSERT OR REPLACE INTO rapid_movement VALUES (?,?)',(symbol,now))
+    if jobs is not None and isinstance(receipt,dict) and receipt.get('message_id'):
+        from queue import Full
+        try:jobs.put_nowait((symbol,receipt['message_id'],header))
+        except Full:print('ATLAS rapid research queue full',symbol,flush=True)
+
+
+def catalyst_scan(box,events,active,send,now):
+    """Send fresh mapped media catalysts independently of price or LLM gates."""
+    delivered=0
+    for e in sorted(list(events.values()),key=lambda e:e.get('published',0),reverse=True):
+        if delivered>=3:
+            break
+        if (e.get('symbol') not in active or e.get('source') not in ('CoinDesk','Cointelegraph')
+                or not 0<=now-e.get('published',0)<=900 or not e.get('id')):
+            continue
+        from atlas_catalyst import trusted
+        if not trusted(e):
+            continue
+        with box.db() as db:
+            prior=db.execute('SELECT 1 FROM catalyst_notice WHERE id=?',(e['id'],)).fetchone()
+        if prior:continue
+        title=str(e.get('title',''))[:240]
+        send(f"📰 HABER ADAYI · {e['symbol']}\n{e['source']} · {title}\n{e['url']}\n"
+             "Basın haberi; token eşleşmesi ve fiyat etkisi kesin değil. İşlem sinyali değildir.")
+        with box.db() as db:
+            db.execute('INSERT OR IGNORE INTO catalyst_notice VALUES (?,?)',(e['id'],now))
+        delivered+=1
+
+
 def worker(box, stop, token, chat):
     import atlas_catalyst, atlas_radar, atlas_telegram, market
     with box.db() as db:
         db.execute('CREATE TABLE IF NOT EXISTS movement(symbol TEXT PRIMARY KEY, ts INTEGER)')
+        db.execute('CREATE TABLE IF NOT EXISTS rapid_movement(symbol TEXT PRIMARY KEY, ts INTEGER)')
+        db.execute('CREATE TABLE IF NOT EXISTS catalyst_notice(id TEXT PRIMARY KEY, ts INTEGER)')
+        db.execute('DELETE FROM catalyst_notice WHERE ts<?',(time.time()-86400,))
     last = {}
+    rapid_last = {}
+    candidates = {}
+    previous = (0,{})
+    last_catalyst = 0
 
     def fetch(symbol):
         return market.get(f'candlesticks?contract={symbol}&interval=1m&limit=62')
@@ -218,6 +318,25 @@ def worker(box, stop, token, chat):
             checked, active = atlas_radar.contract_index
             if 0 <= now-checked < 120 and active:
                 watches = targets(box, atlas_catalyst.events, now, active)
+                if now-last_catalyst>=15:
+                    last_catalyst=now
+                    try:catalyst_scan(box,atlas_catalyst.events,active,send,now)
+                    except Exception as exc:print('ATLAS catalyst notice',type(exc).__name__,flush=True)
+                current=atlas_radar.movement_quotes
+                if current[0]!=previous[0]:
+                    for symbol,score in rapid_candidates(previous,current,now):
+                        if symbol in active and symbol not in ('BTC_USDT','ETH_USDT','XAU_USDT','XAG_USDT'):
+                            candidates[symbol]=(now,score)
+                    previous=current
+                candidates={s:v for s,v in candidates.items() if 0<=now-v[0]<180}
+                for symbol in sorted(candidates,key=lambda s:(rapid_last.get(s,0),-candidates[s][1]))[:3]:
+                    if stop.is_set():return
+                    if now-rapid_last.get(symbol,0)<30:continue
+                    rapid_last[symbol]=now
+                    try:rapid_scan(box,symbol,fetch,send,now,jobs)
+                    except Exception as exc:print('ATLAS rapid scan',symbol,type(exc).__name__,flush=True)
+                    stop.wait(.25)
+                rapid_last={s:t for s,t in rapid_last.items() if now-t<3600}
                 for asset in ('BTC','ETH','XAU','XAG'):
                     watches.pop(asset+'_USDT', None)
                 for symbol in sorted(watches, key=lambda s: last.get(s, 0))[:10]:
