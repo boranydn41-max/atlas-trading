@@ -33,7 +33,7 @@ def main():
         threading.Thread(target=report,daemon=True).start()
         listing_stop=threading.Event()
         listing_threads=[]
-        if os.getenv('ATLAS_LISTING_RADAR')=='1':
+        if os.getenv('ATLAS_LISTING_RADAR','1')=='1':
             try:
                 import atlas_listing_radar
                 listing_threads=atlas_listing_radar.start(listing_stop)
