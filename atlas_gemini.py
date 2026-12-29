@@ -201,7 +201,7 @@ def answer(question,history,previous,now,status):
     except Exception as exc:
         status.update(error=getattr(exc,'code',None) or type(exc).__name__,provider='Kaynak özeti (AI kapalı)')
         # Preserve completed public research when model access fails. No invented AI analysis.
-        lines=['Yapay zekâ sağlayıcısı yanıt vermedi; aşağıda gerçek arama sonuçları var. Bunlar doğrulanmış haber veya işlem sinyali değildir.']
+        lines=['Yapay zekâ sağlayıcısı yanıt vermedi. Erişilebilen piyasa verileri ve arama adayları aşağıda; bunlar doğrulanmış haber veya işlem sinyali değildir.']
         for item in public.get('markets',[]):
             lines.append(item.get('symbol','?'))
             market=item.get('market') or {}
@@ -213,6 +213,7 @@ def answer(question,history,previous,now,status):
         for row in public.get('macro_search',{}).get('items',[])[:3]:
             lines.append(str(row.get('title',''))[:160]+' — '+str(row.get('snippet',''))[:180])
             if safeurl(row.get('url')):lines.append(row['url'])
+        if len(lines)==1:lines.append('Bu istek için kullanılabilir piyasa veya haber sonucu yok.')
         return '\n'.join(lines)[:3200],selected,None
     # Attach actual returned source URLs independently of the model's prose.
     sources=[]
