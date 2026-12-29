@@ -1,5 +1,6 @@
 """Opt-in natural-language research chat; read-only and budget bounded."""
 import json, math, os, re, time, threading
+from urllib.error import HTTPError
 from pathlib import Path
 from urllib.request import Request, build_opener
 import storage
@@ -101,6 +102,36 @@ def context_for(question,previous,now):
 def history_turns(history):
     return [dict(role=v['role'],parts=[dict(text=v['text'][:2400])]) for v in history[-8:] if v.get('role') in ('user','model') and isinstance(v.get('text'),str)]
 
+def error_reason(exc):
+    """Return only a safe classification; never emit provider response bodies or keys."""
+    if not isinstance(exc,HTTPError):return type(exc).__name__
+    try:
+        raw=exc.read(8192).decode('utf-8','replace')
+        try:
+            data=json.loads(raw)
+            e=data.get('error',{})
+            if not isinstance(e,dict):e={}
+            msg=' '.join(str(e.get(k,'')) for k in ('code','type','status','message')).lower()
+        except (ValueError,AttributeError):msg=raw.lower()
+        checks=(
+            ('organization_model_restricted',('organization_model_restricted','organization model permission')),
+            ('project_model_restricted',('project_model_restricted','project model permission')),
+            ('model_restricted',('model_permission','model is restricted','model access denied','model is not allowed')),
+            ('project_access_denied',('project has been denied access','project access denied','project is restricted')),
+            ('api_key_restriction',('api_key_service_blocked','api_key_http_referrer_blocked','api_key_ip_address_blocked','api key restrictions','api key is restricted')),
+            ('api_not_enabled',('service_disabled','api has not been used','api is disabled')),
+            ('location_restricted',('location is not supported','unsupported country','unsupported region','not available in your country')),
+            ('account_verification_or_policy',('verify your','account has been','account is restricted','policy violation')),
+            ('network_access_denied',('cloudflare','check your network settings','access denied','request blocked')),
+            ('billing_or_tier',('billing','paid tier','free tier','payment required')),
+            ('permission_denied',('permission_denied','permission denied','forbidden')),
+            ('invalid_key',('api_key_invalid','invalid api key','invalid_api_key')),
+            ('rate_limited',('rate_limit','resource_exhausted','quota exceeded')))
+        for label,terms in checks:
+            if any(term in msg for term in terms):return label
+        return 'http_'+str(exc.code)+'_unclassified'
+    except Exception:return 'http_'+str(exc.code)+'_unclassified'
+
 def groq_request(question,history,public):
     messages=[dict(role='system',content=SYSTEM)]
     for v in history[-8:]:
@@ -128,11 +159,17 @@ def request(question,history,public):
             return text
         except Exception as e:
             code=getattr(e,'code',None)
-            provider_health.update(groqError=code or type(e).__name__,groqRetryAt=time.time()+(900 if code in (401,403,429) else 180))
+            provider_health.update(groqError=code or type(e).__name__,groqReason=error_reason(e),groqRetryAt=time.time()+(900 if code in (401,403,429) else 180))
             raise
-    text=gemini_request(question,history,public)
-    provider_health['lastProvider']='Gemini'
-    return text
+    if time.time()<provider_health.get('geminiRetryAt',0):raise RuntimeError('gemini_backoff')
+    try:
+        text=gemini_request(question,history,public)
+        provider_health.update(lastProvider='Gemini',geminiError=None,geminiReason=None)
+        return text
+    except Exception as e:
+        code=getattr(e,'code',None)
+        provider_health.update(geminiError=code or type(e).__name__,geminiReason=error_reason(e),geminiRetryAt=time.time()+(900 if code in (401,403,429) else 180))
+        raise
 
 def gemini_request(question,history,public):
     body=dict(systemInstruction=dict(parts=[dict(text=SYSTEM)]),
@@ -159,7 +196,24 @@ def answer(question,history,previous,now,status):
     status.update(used24h=used,limit=limit())
     if not allowed:return 'Sohbet istek sınırına ulaşıldı veya son istek çok yakın. Piyasa taraması devam ediyor.',None,None
     selected,public=context_for(question,previous,now)
-    text=request(question,history,public)
+    try:
+        text=request(question,history,public)
+    except Exception as exc:
+        status.update(error=getattr(exc,'code',None) or type(exc).__name__,provider='Kaynak özeti (AI kapalı)')
+        # Preserve completed public research when model access fails. No invented AI analysis.
+        lines=['Yapay zekâ sağlayıcısı yanıt vermedi; aşağıda gerçek arama sonuçları var. Bunlar doğrulanmış haber veya işlem sinyali değildir.']
+        for item in public.get('markets',[]):
+            lines.append(item.get('symbol','?'))
+            market=item.get('market') or {}
+            if 'price' in market:lines.append('Veri fiyatı: '+str(market['price']))
+            if 'day' in market:lines.append('24s değişim: '+str(market['day'])+'%')
+            for row in item.get('web_search',{}).get('items',[])[:3]:
+                lines.append(str(row.get('title',''))[:160]+' — '+str(row.get('snippet',''))[:180])
+                if safeurl(row.get('url')):lines.append(row['url'])
+        for row in public.get('macro_search',{}).get('items',[])[:3]:
+            lines.append(str(row.get('title',''))[:160]+' — '+str(row.get('snippet',''))[:180])
+            if safeurl(row.get('url')):lines.append(row['url'])
+        return '\n'.join(lines)[:3200],selected,None
     # Attach actual returned source URLs independently of the model's prose.
     sources=[]
     for w in [public.get('macro_search',{})]+[v.get('web_search',{}) for v in public.get('markets',[])]:
