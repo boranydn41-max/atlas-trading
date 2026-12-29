@@ -57,6 +57,31 @@ def opening_time(body, revised):
     return next(iter(found)) if len(found)==1 else None
 
 
+def explicit_symbols(title):
+    matches=re.findall(r'\(([A-Z0-9]{2,20})\)|\b([A-Z0-9]{2,20})[/_-](?:USDT|USD|KRW|BTC)\b|\$([A-Z0-9]{2,20})\b',title)
+    # Common English announcement format: "will delist ACX, XYZ" or "will list ACX".
+    for group in re.findall(r'\b(?:delist(?:ing)?|list(?:ing)?|remove)\s+([A-Z0-9]{2,20}(?:\s*(?:,| and )\s*[A-Z0-9]{2,20})*)\b',title):
+        matches.extend((x,'','') for x in re.findall(r'[A-Z0-9]{2,20}',group))
+    return list(dict.fromkeys(x for group in matches for x in group if x and x not in ('KRW','USDT','USDC','USD','EUR','ETF','API','VIP','UTC','KST','APR','NFT','TRADING','SPOT','FUTURES','PERPETUAL','NEW','THE','AND','ALL')))
+
+
+def active_matches(symbols, now, index=None):
+    """None = unavailable/stale index; [] = fresh index but no active contract."""
+    if index is None:
+        import atlas_radar
+        index=atlas_radar.contract_index
+    checked,active=index
+    if not 0<=now-checked<120 or not active: return None
+    return sorted({s+'_USDT' for s in symbols if s+'_USDT' in active})
+
+
+def filter_event(e,now,index=None):
+    """Keep the original source/title; identify only exact active Gate symbols."""
+    matches=active_matches(e.get('symbols',[]),now,index)
+    if matches is None:return None
+    return dict(e,gate_contracts=matches, symbols=[s.removesuffix('_USDT') for s in matches])
+
+
 def normalize(source, row, now):
     """Return a fresh, listing-related official event or None; never infer an opening time."""
     try:
@@ -105,7 +130,7 @@ def normalize(source, row, now):
             return None
         if not ident or not trusted(source, url) or not -30 <= now-revised <= MAX_AGE:
             return None
-        symbols = [s for s in dict.fromkeys(re.findall(r'\(([A-Z0-9]{2,15})\)', title)) if s not in ('KRW','BTC','USDT')]
+        symbols = explicit_symbols(title)
         revision = hashlib.sha256(f'{revised}|{title}'.encode()).hexdigest()
         return dict(source=source, ident=ident, revision=revision, title=title, url=url,
                     first=first, revised=revised, updated=updated, symbols=symbols, kind=kind,
@@ -120,10 +145,12 @@ def message(e):
     opening = ('İşlem başlangıcı: '+datetime.fromtimestamp(e['opening'],TR).strftime('%d.%m.%Y %H:%M TSİ')+' (duyuru metni)') if e.get('opening') else 'İşlem başlangıcı: resmî kaynakta kontrol et; otomatik doğrulanmadı.'
     when = datetime.fromtimestamp(e['revised'], TR).strftime('%d.%m %H:%M:%S TSİ')
     assets = ', '.join(e['symbols']) or 'Sembolü kaynakta kontrol et'
+    futures = ', '.join(e.get('gate_contracts',[]))
     return (f'🚨 ATLAS RADAR · {label}\nBorsa: {e["source"]}\nVarlık: {assets}\n'
             f'Duyuru zamanı: {when}\n{e["title"]}\n{e["url"]}\n'
             f'{opening}\n'
-            'Haber uyarısıdır; teknik teyit veya işlem emri değildir.')
+            + (f'Gate aktif USDT futures: {futures}\nSembol eşleşmesi; token kimliği ve anlık emir durumu ayrıca kontrol edilmeli.\n' if futures else '')
+            + 'Haber uyarısıdır; teknik teyit veya işlem emri değildir.')
 
 
 def jwt(access, secret):
@@ -292,12 +319,23 @@ def sender(box,stop,token,chat):
         try:
             for key,e in box.pending(time.time()):
                 if stop.is_set(): break
-                api(token,'sendMessage',chat_id=chat,text=message(e),disable_web_page_preview=True)
+                filtered=filter_event(e,time.time())
+                if filtered is None: break  # wait for fresh market index; don't discard the alert
+                if not filtered['gate_contracts']:
+                    print('ATLAS LISTING | filtered | no active Gate USDT contract',flush=True)
+                    box.ack(key)
+                    continue
+                api(token,'sendMessage',chat_id=chat,text=message(filtered),disable_web_page_preview=True)
                 box.ack(key)
                 if stop.wait(1): break
             for key,e,minutes in box.due(time.time()):
                 if stop.is_set():break
-                text=f'⏰ ATLAS RADAR · {minutes} dakika kala hatırlatma\n'+message(e)
+                filtered=filter_event(e,time.time())
+                if filtered is None:break
+                if not filtered['gate_contracts']:
+                    box.ack_reminder(key,time.time())
+                    continue
+                text=f'⏰ ATLAS RADAR · {minutes} dakika kala hatırlatma\n'+message(filtered)
                 api(token,'sendMessage',chat_id=chat,text=text,disable_web_page_preview=True)
                 box.ack_reminder(key,time.time())
                 if stop.wait(1):break
