@@ -6,8 +6,8 @@ import atlas_radar as radar, atlas_telegram
 import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
-VERSION='5.3'
-BUILD='intelligence-5.3-selective'
+VERSION='5.4'
+BUILD='intelligence-5.4-context'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
@@ -92,20 +92,26 @@ def stream():
         time.sleep(delay)
         delay=min(30,delay*2)
 
+candle_retry={}
+
+
 def refresh(sym,n):
+    if time.monotonic()<candle_retry.get((sym,n),0):return
     try:
         now=int(time.time())-3
         end=now//(60*n)*60*n
         if charts.get((sym,n),{}).get('t')==end:return
         rows=market.get(f'candlesticks?contract={sym}&interval={INTERVAL[n]}&limit=320',decimal=True)
         bars=sorted([(int(x['t']),*(float(x[k]) for k in 'ohlcv')) for x in rows if int(x['t'])+n*60<=end])
-        if len(set(x[0] for x in bars))!=len(bars):raise ValueError()
+        if len(set(x[0] for x in bars))!=len(bars):raise ValueError('duplicate')
+        if not bars or bars[-1][0]+n*60!=end:raise ValueError('stale')
         series=list(frames(bars,n))
+        if not series:raise ValueError('history')
         f=series[-1]
         if n in (15,60,240):
             import atlas_outlook
             f['bandState']=atlas_outlook.bands(series,n)
-        if f['t']!=end:raise ValueError()
+        if f['t']!=end:raise ValueError('gap')
         if sym in ('XAU_USDT','XAG_USDT','BTC_USDT','ETH_USDT'):
             radar.layers.enrich(f,bars,series,n)
         if n==5:
@@ -113,12 +119,20 @@ def refresh(sym,n):
             f['candles']=bars[-60:]
         charts[sym,n]=dict(f,source='Gate REST',opened=end-60*n,closed=end,received=time.time())
         status.pop(sym+str(n),None)
-    except Exception as e:status[sym+str(n)]=err(e)
+        candle_retry.pop((sym,n),None)
+    except Exception as e:
+        status[sym+str(n)]=radar.layers.failure(e)
+        delay=60 if getattr(e,'code',None)==429 else 12
+        candle_retry[sym,n]=time.monotonic()+delay
 
 def candles():
     with ThreadPoolExecutor(4) as pool:
         while True:
-            jobs=[pool.submit(refresh,s,n) for s in list(meta) for n in INTERVAL]
+            core=('BTC_USDT','ETH_USDT','XAU_USDT','XAG_USDT')
+            symbols=sorted(list(meta),key=lambda s:(s not in core,s))
+            ordered=[(s,n) for s in symbols if s in core for n in (15,60,240)]
+            ordered.extend((s,n) for s in symbols for n in INTERVAL if (s,n) not in ordered)
+            jobs=[pool.submit(refresh,s,n) for s,n in ordered]
             for job in jobs:job.result()
             time.sleep(7)
 
