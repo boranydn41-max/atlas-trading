@@ -36,6 +36,8 @@ def momentum(f,n,now):
     return side,100*(c/o-1)
 
 def observations(d,now):
+    import atlas_omo_watch
+    yield from atlas_omo_watch.observations(d,now)
     rest=d.get('GateREST',{})
     for asset in MAJORS:
         sym=asset+'_USDT'
