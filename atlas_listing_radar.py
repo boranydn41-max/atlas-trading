@@ -307,7 +307,7 @@ def sender(box,stop,token,chat):
 
 
 def start(stop):
-    if os.getenv('ATLAS_LISTING_RADAR')!='1' or os.getenv('ATLAS_RESEARCH_ONLY')=='1': return []
+    if os.getenv('ATLAS_LISTING_RADAR','1')!='1' or os.getenv('ATLAS_RESEARCH_ONLY')=='1': return []
     token, chat = os.getenv('ATLAS_TG_TOKEN',''), os.getenv('ATLAS_TG_CHAT','')
     if not token or not chat.isdecimal(): return []
     box = Outbox(Path('runtime')/'listing_radar.sqlite')
