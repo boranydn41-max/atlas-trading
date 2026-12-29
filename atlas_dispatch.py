@@ -12,7 +12,7 @@ import atlas_tracking
 import atlas_breakout as breaks
 import atlas_research_alerts as research_alerts
 
-HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /duyuru /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
+HELP='/prop /durum /rapor /pump /pumplong /momentum /long /short /pumpshort /analiz BTC /erken /grafik BTC 5m /radar /performans /makro /strateji /haber /duyuru /takip /tekrar /bildirim /katalizor /ajan /sohbet /sohbettemizle /yardim'
 
 
 def research_delivery_state(state,now):
@@ -170,6 +170,8 @@ def answer(cmd,arg,d,now):
         import atlas_catalyst as cat
         rows=sorted((e for e in cat.events.copy().values() if 0<=now-e['published']<86400),key=lambda e:e['published'],reverse=True)[:8]
         return ui.esc('🌐 ATLAS · KATALİZÖR RADARI\n'+('\n\n'.join(e['symbol']+' · '+e['kind']+' · '+e['source']+'\n'+e['title']+'\n'+e['url'] for e in rows) if rows else 'Son 24 saatte eşleşen yeni olay yok. Kaynak erişimi: /haber'))
+    if cmd=='/takip':
+        return ui.esc((d or {}).get('status',{}).get('omoWatchText','Güncel takip verisi bekleniyor.'))
     if cmd=='/duyuru':
         import atlas_listing_radar
         return ui.esc(atlas_listing_radar.health_report(now))
@@ -1004,8 +1006,15 @@ def run(status):
             for uid,text in invalidations(history,state['sent'],rows,d,now):
                 put(uid,text,priority=0)
                 changed=True
-            import atlas_major
+            import atlas_major,atlas_omo_watch
+            omo_book=state.setdefault('omoReferenceWatch',{})
+            for uid,text in atlas_omo_watch.followups(omo_book,state['sent'],d,now):
+                put(uid,text,priority=0)
+                changed=True
             for uid,text in atlas_major.observations(d,now):
+                if uid.startswith('research/omo/'):
+                    if uid in state['sent'] or uid in state['pending'] or uid in state.get('failed',{}):continue
+                    if '/retest/' in uid and not atlas_omo_watch.register(omo_book,uid,d,now):continue
                 put(uid,text,rich=True,priority=1)
                 if uid.startswith('research/omo/') or atlas_llm.mode()!='enabled':continue
                 symbol=uid.split('/')[2]
@@ -1023,6 +1032,7 @@ def run(status):
                     put('research/agent/llm/major/'+symbol+'/'+str(int(result['created'])),atlas_llm.render(result),rich=True,priority=1)
                 elif not result:
                     atlas_llm.offer(packet,now)
+            status['omoWatchText']=atlas_omo_watch.tracking_summary(omo_book,state['sent'],now)
             for uid,text in breaks.alerts(history,d,rows,now):
                 signal=next(v for v in history.values() if v.get('uid')==uid)
                 sym=signal['symbol']
