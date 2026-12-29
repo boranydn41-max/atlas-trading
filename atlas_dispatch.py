@@ -404,11 +404,18 @@ def run(status):
                     failed=sum(auto(k) and now-t<86400 for k,t in state.get('failed',{}).items())
                     latest=receipts[-1] if receipts else {}
                 diag=status.get('researchScan',{})
+                gates=status.get('agentGates',{})
+                import atlas_validation
+                models=atlas_validation.reports.copy()
                 detail=['📡 ATLAS · BİLDİRİM KONTROLÜ','PAPER · otomatik bildirim tanısı',
                         'Planlayıcı: '+str(status.get('schedule','başlıyor')),
                         'Son araştırma turu: '+(notes.stamp(diag['t']) if diag.get('t') else 'henüz yok'),
                         'İncelenen güncel aday: '+str(diag.get('rows',0)),
                         'Araştırma filtresini geçen: '+str(diag.get('qualified',0)),
+                        'Erken ajan aday/uygun: '+str(status.get('earlyBand',{}).get('total',0))+'/'+str(gates.get('qualified',0)),
+                        'Erken ajan engelleri: '+str(gates.get('reasons',{})),
+                        'Doğrulanmış model: '+str(sum(bool(v.get('eligible')) for v in models.values()))+'/'+str(len(models)),
+                        'Sonuçlanmış / kayıtlı strateji örneği: '+str(sum(v.get('samples',0) for v in models.values()))+'/'+str(sum(v.get('recorded',0) for v in models.values()))+' (model başına en az 60 sonuç gerekir)',
                         'Teknik kurulumlu aday: '+str(diag.get('technical',0)),
                         'Geniş radar piyasa sayısı: '+str(radar.latest.get('count',0)),
                         'Önemli teknik gözlem: '+str(status.get('observationScan',{}).get('qualified',0)),
@@ -416,7 +423,7 @@ def run(status):
                         'Birikim/devam iki ayrı örnek: '+str(status.get('growthScan',{}).get('ready',0)),
                         'Birikim engelleri: '+str(status.get('growthScan',{}).get('reasons',{})),
                         'Öncelikli tekrar taraması: '+str(status.get('priorityRechecks',0)),
-                        'Sürüm testi: '+('teslim edildi' if any(z['key']=='recovery/diagnostic-43-1' for z in receipts) else 'henüz doğrulanmadı'),
+                        'Otomatik teslim kanıtı: '+('kayıt var' if receipts else 'henüz yok'),
                         'Son gözlem turu: '+(notes.stamp(status['observationScan']['t']) if status.get('observationScan',{}).get('t') else 'henüz yok'),
                         'Başlıca filtre engelleri: '+str(diag.get('reasons','henüz yok')),
                         'Kuyrukta otomatik: '+str(pending),
@@ -971,7 +978,12 @@ def run(status):
             status['agentGates']=dict(t=now,reasons=dict(reasons),symbols=per_symbol,qualified=completed)
             state.pop('agentDelivered',None)  # discard old enqueue-based cooldown
             if not d:return
+            status['researchScan']=dict(t=now,rows=len(by_symbol),qualified=completed,technical=sum(bool(r.get('setups')) for r in by_symbol.values()),reasons=' · '.join(f'{k}: {v}' for k,v in reasons.most_common(4)) or 'yok')
             refresh_growth(rows,now)
+            # Observation-only notices are bounded by their own cooldown and evidence checks.
+            # Do not bypass walk-forward validation or authorize any orders.
+            if now-status.get('observationScan',{}).get('t',0)>=60:
+                observation_alert(rows,d,now)
             catalyst_alert(rows,d,now)
             changed=False
             # Research notifications are not entry authorisations.
@@ -1006,7 +1018,7 @@ def run(status):
             import atlas_major
             for uid,text in atlas_major.observations(d,now):
                 put(uid,text,rich=True,priority=1)
-                if atlas_llm.mode()!='enabled':continue
+                if atlas_llm.mode()!='enabled' or uid.startswith('research/omo/'):continue
                 symbol=uid.split('/')[2]
                 if symbol.endswith('_USDT'):
                     rest=d.get('GateREST',{})
