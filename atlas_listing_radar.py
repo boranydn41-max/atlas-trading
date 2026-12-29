@@ -392,7 +392,8 @@ def start(stop):
     box = Outbox(Path('runtime')/'listing_radar.sqlite')
     jobs=[(bithumb,(box,stop)),(bybit,(box,stop)),(okx,(box,stop)),(gate_cache,(box,stop)),(sender,(box,stop,token,chat))]
     import atlas_event_watch as watch
-    jobs.extend([(watch.binance,(box,stop)),(watch.worker,(box,stop,token,chat))])
+    jobs.extend([(watch.binance,(box,stop)),(watch.worker,(box,stop,token,chat)),
+                 (watch.rapid_worker,(box,stop,token,chat)),(watch.catalyst_worker,(box,stop,token,chat))])
     access,secret=os.getenv('ATLAS_UPBIT_ACCESS_KEY',''),os.getenv('ATLAS_UPBIT_SECRET_KEY','')
     if access and secret: jobs.append((upbit,(box,stop,access,secret)))
     else: print('ATLAS LISTING | Upbit | credentials not configured',flush=True)

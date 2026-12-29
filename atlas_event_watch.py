@@ -192,6 +192,230 @@ def scan(box, watches, fetch, send, now, jobs=None):
             print('ATLAS movement failed', symbol, type(exc).__name__, flush=True)
 
 
+rapid_health = {}
+catalyst_health = {}
+CORE = {'BTC_USDT','ETH_USDT','XAU_USDT','XAG_USDT'}
+
+
+def quote_candidates(history, current, now):
+    """Nominate symbols from recent broad quotes across several horizons."""
+    stamp, after = current
+    if not 0 <= now-stamp < 45:
+        return []
+    scores = {}
+    windows = ((20,5,60,1.5),(60,40,85,1.6),
+               (300,270,330,4.0),(900,860,940,8.0))
+    for target, minimum, maximum, threshold in windows:
+        options = [(t,p) for t,p in history if minimum <= stamp-t <= maximum]
+        if not options:
+            continue
+        _, before = min(options,key=lambda item:abs(stamp-item[0]-target))
+        for symbol, raw in after.items():
+            try:
+                base, price = float(before.get(symbol)), float(raw)
+                if not all(math.isfinite(x) and x>0 for x in (base,price)):
+                    continue
+                score = abs(100*(price/base-1))/threshold
+                if score >= 1:
+                    scores[symbol] = max(scores.get(symbol,0),score)
+            except (TypeError,ValueError,OverflowError):
+                continue
+    return sorted(scores.items(),key=lambda x:(-x[1],x[0]))
+
+
+def rapid_detect(rows, now):
+    """Compare closed 1m/5m/15m returns with preceding 20m average volume."""
+    end = int((now-3)//60)*60
+    try:
+        bars = {int(r['t']):r for r in rows}
+        if len(bars)!=len(rows):
+            return None
+        for n,threshold in ((1,2),(5,5),(15,10)):
+            ts = list(range(end-(20+n)*60,end,60))
+            if any(t not in bars for t in ts):
+                continue
+            vols = [float(bars[t]['v']) for t in ts]
+            opening = float(bars[ts[20]]['o'])
+            close = float(bars[ts[-1]]['c'])
+            if not all(math.isfinite(v) and v>=0 for v in vols) or not all(
+                    math.isfinite(x) and x>0 for x in (opening,close)):
+                continue
+            baseline = sum(vols[:20])/20
+            if not baseline:
+                continue
+            ratio = sum(vols[20:])/n/baseline
+            change = 100*(close/opening-1)
+            if abs(change)>=threshold and ratio>=2:
+                return end,n,close,change,ratio
+    except (KeyError,ValueError,TypeError,OverflowError):
+        return None
+
+
+def rapid_scan(box,symbol,fetch,send,now,jobs=None):
+    """Independent observational alert, never sets qualified or authorizes entry."""
+    if not re.fullmatch('[A-Z0-9]{1,24}_USDT',symbol):
+        return
+    with box.db() as db:
+        prior=db.execute('SELECT ts FROM rapid_movement WHERE symbol=?',(symbol,)).fetchone()
+    if prior and now-prior[0]<900:
+        return
+    hit=rapid_detect(fetch(symbol),now)
+    if not hit:
+        return
+    _,n,price,change,ratio=hit
+    header=(f'⚡ ERKEN HAREKET · {symbol} · Gate {n} dk (kapalı mum)\n'
+            f'{price:.8g} USDT · %{change:+.2f} · Göreceli hacim {ratio:.2f}×\n'
+            'Haber teyidi beklenmedi; hareketin nedeni ve devamı bilinmiyor.\n')
+    receipt=send(header+'İşlem sinyali değildir.')
+    if not isinstance(receipt,dict) or type(receipt.get('message_id'))!=int or receipt['message_id']<=0:
+        raise RuntimeError('Telegram receipt missing')
+    with box.db() as db:
+        db.execute('INSERT OR REPLACE INTO rapid_movement VALUES (?,?)',(symbol,now))
+    rapid_health['lastDelivery']=now
+    rapid_health['delivered']=rapid_health.get('delivered',0)+1
+    if jobs is not None:
+        from queue import Full
+        try:jobs.put_nowait((symbol,receipt['message_id'],header))
+        except Full:print('ATLAS rapid research queue full',symbol,flush=True)
+
+
+def catalyst_scan(box,events,active,send,now):
+    """Send fresh mapped media catalysts independently of price or LLM gates."""
+    delivered=0
+    for e in sorted(list(events.values()),key=lambda e:e.get('published',0),reverse=True):
+        if delivered>=3:
+            break
+        if (e.get('symbol') not in active or e.get('source') not in ('CoinDesk','Cointelegraph')
+                or not 0<=now-e.get('published',0)<=900 or not e.get('id')):
+            continue
+        from atlas_catalyst import trusted
+        if not trusted(e):
+            continue
+        with box.db() as db:
+            prior=db.execute('SELECT 1 FROM catalyst_notice WHERE id=?',(e['id'],)).fetchone()
+        if prior:continue
+        title=str(e.get('title',''))[:240]
+        receipt=send(f"📰 HABER ADAYI · {e['symbol']}\n{e['source']} · {title}\n{e['url']}\n"
+             "Basın haberi; token eşleşmesi ve fiyat etkisi kesin değil. İşlem sinyali değildir.")
+        if not isinstance(receipt,dict) or type(receipt.get('message_id'))!=int or receipt['message_id']<=0:
+            raise RuntimeError('Telegram receipt missing')
+        with box.db() as db:
+            db.execute('INSERT OR IGNORE INTO catalyst_notice VALUES (?,?)',(e['id'],now))
+        delivered+=1
+        catalyst_health['lastDelivery']=now
+        catalyst_health['delivered']=catalyst_health.get('delivered',0)+1
+
+
+def rapid_worker(box, stop, token, chat):
+    """Bounded independent rapid scanner. No dependency on the 30m signal gate."""
+    from collections import deque
+    from queue import Queue
+    from threading import Thread
+    import atlas_catalyst, atlas_radar, atlas_telegram, market
+    from atlas_listing_radar import error_label
+    with box.db() as db:
+        db.execute('CREATE TABLE IF NOT EXISTS rapid_movement(symbol TEXT PRIMARY KEY, ts INTEGER)')
+    history=deque(maxlen=120)
+    candidates={}
+    last={}
+    attempts=deque()
+    last_stamp=0
+    paused_until=0
+    jobs=Queue(maxsize=20)
+
+    def fetch(symbol):
+        return market.get(f'candlesticks?contract={symbol}&interval=1m&limit=42',decimal=True)
+
+    def send(text):
+        return atlas_telegram.api(token,'sendMessage',chat_id=chat,text=text,disable_web_page_preview=True)
+
+    def edit(mid,text):
+        return atlas_telegram.api(token,'editMessageText',chat_id=chat,message_id=mid,text=text,disable_web_page_preview=True)
+
+    Thread(target=enrich,args=(jobs,stop,edit),daemon=True).start()
+    while not stop.is_set():
+        now=time.time()
+        try:
+            checked,active=atlas_radar.contract_index
+            current=atlas_radar.movement_quotes
+            stamp,quotes=current
+            rapid_health.update(checked=now,quoteAge=round(now-stamp,1) if stamp else None,
+                                active=len(active),queued=len(candidates))
+            if not (active and 0<=now-checked<120):
+                rapid_health['state']='contract index stale'
+                stop.wait(3)
+                continue
+            if not (quotes and 0<=now-stamp<45):
+                rapid_health['state']='quotes stale'
+                stop.wait(3)
+                continue
+            if stamp!=last_stamp:
+                for symbol,score in quote_candidates(history,current,now):
+                    if symbol in active and symbol not in CORE:
+                        candidates[symbol]=(now,score)
+                history.append(current)
+                last_stamp=stamp
+            # News candidates get watched even before their first rapid quote change.
+            for symbol,(published,_,_) in targets(box,atlas_catalyst.events,now,active).items():
+                if symbol not in CORE and published and 0<=now-published<900:
+                    candidates.setdefault(symbol,(now,1))
+            candidates={s:v for s,v in candidates.items() if s in active and 0<=now-v[0]<180}
+            last={s:t for s,t in last.items() if now-t<3600}
+            while attempts and now-attempts[0]>=60: attempts.popleft()
+            rapid_health.update(state='rate backoff' if now<paused_until else 'watching',
+                                queued=len(candidates),attempts60s=len(attempts),
+                                historySeconds=round(stamp-history[0][0]) if history else 0)
+            if now>=paused_until:
+                due=sorted((s for s in candidates if now-last.get(s,0)>=35),
+                           key=lambda s:(last.get(s,0),-candidates[s][1],s))
+                for symbol in due[:min(2,max(0,10-len(attempts)))]:
+                    if stop.is_set(): return
+                    tick=time.time()
+                    last[symbol]=tick
+                    attempts.append(tick)
+                    rapid_health['lastAttempt']=tick
+                    try:
+                        rapid_scan(box,symbol,fetch,send,tick,jobs)
+                        rapid_health['lastCheckOK']=time.time()
+                        rapid_health.pop('error',None)
+                    except Exception as exc:
+                        rapid_health['error']=error_label(exc)
+                        retry=getattr(exc,'retry_after',None)
+                        if retry or getattr(exc,'code',None)==429:
+                            paused_until=time.time()+max(60,float(retry or 60))
+                            break
+                        print('ATLAS rapid scan',symbol,error_label(exc),flush=True)
+        except Exception as exc:
+            rapid_health['error']=error_label(exc)
+            rapid_health['state']='worker error'
+            print('ATLAS rapid worker',error_label(exc),flush=True)
+        stop.wait(3)
+
+
+def catalyst_worker(box,stop,token,chat):
+    import atlas_catalyst, atlas_radar, atlas_telegram
+    from atlas_listing_radar import error_label
+    with box.db() as db:
+        db.execute('CREATE TABLE IF NOT EXISTS catalyst_notice(id TEXT PRIMARY KEY, ts INTEGER)')
+    def send(text):
+        return atlas_telegram.api(token,'sendMessage',chat_id=chat,text=text,disable_web_page_preview=True)
+    while not stop.is_set():
+        delay=15
+        try:
+            now=time.time()
+            checked,active=atlas_radar.contract_index
+            catalyst_health.update(checked=now,active=len(active),state='watching' if 0<=now-checked<120 else 'contract index stale')
+            if active and 0<=now-checked<120:
+                with box.db() as db:
+                    db.execute('DELETE FROM catalyst_notice WHERE ts<?',(now-86400,))
+                catalyst_scan(box,atlas_catalyst.events,active,send,now)
+                catalyst_health.pop('error',None)
+        except Exception as exc:
+            catalyst_health['error']=error_label(exc)
+            delay=max(30,min(600,getattr(exc,'retry_after',30) or 30))
+        stop.wait(delay)
+
+
 def worker(box, stop, token, chat):
     import atlas_catalyst, atlas_radar, atlas_telegram, market
     with box.db() as db:
