@@ -223,14 +223,14 @@ def quote_candidates(history, current, now):
     return sorted(scores.items(),key=lambda x:(-x[1],x[0]))
 
 
-def rapid_detect(rows, now):
+def rapid_detect(rows, now, thresholds=((1,2),(5,5),(15,10))):
     """Compare closed 1m/5m/15m returns with preceding 20m average volume."""
     end = int((now-3)//60)*60
     try:
         bars = {int(r['t']):r for r in rows}
         if len(bars)!=len(rows):
             return None
-        for n,threshold in ((1,2),(5,5),(15,10)):
+        for n,threshold in thresholds:
             ts = list(range(end-(20+n)*60,end,60))
             if any(t not in bars for t in ts):
                 continue
@@ -251,7 +251,7 @@ def rapid_detect(rows, now):
         return None
 
 
-def rapid_context(symbol,box,now):
+def rapid_context(symbol,box,now,identity=None):
     """Evidence first: exchange notices, cached project news, then budgeted search."""
     import atlas_agent, atlas_catalyst, atlas_discovery, atlas_tavily
     official=[]
@@ -272,9 +272,9 @@ def rapid_context(symbol,box,now):
         if len(lines)>=2:break
     if lines:
         return 'Haber eşleşmeleri (nedensellik teyitsiz):\n'+'\n'.join(lines)
-    ctx=atlas_agent.context(symbol,now)
+    ctx=atlas_agent.context(symbol,now) or identity or {}
     if not ctx.get('id'):
-        return 'Haber: Borsa kayıtlarında eşleşme yok; token kimliği henüz doğrulanamadı. Yanlış projeye ait haber kullanılmadı.'
+        return 'Haber: Borsa kayıtlarında eşleşme yok; varlık kimliği doğrulanamadı.'
     web=ctx.get('web') or {}
     if not web.get('ok') and atlas_tavily.enabled():
         web=atlas_tavily.research(symbol,ctx,'auto') or {}
@@ -284,24 +284,32 @@ def rapid_context(symbol,box,now):
             lines.append(f"{item['title'][:180]}\n{item['url']}\nYayın: {item.get('publication_date') or 'doğrulanmadı'}")
     if lines:
         return 'Web haber adayları (olay zamanı ve fiyat etkisi teyitsiz):\n'+'\n'.join(lines)
+    if ctx.get('identityQuality'):
+        name=ctx['profile']['name']
+        try:
+            matches=atlas_agent.search_media(name,now)
+        except Exception as exc:
+            from atlas_listing_radar import error_label
+            return f'Haber: {name} ({ctx["identityQuality"]}); arama başarısız ({error_label(exc)}).'
+        if matches:
+            return f'{name} · {ctx["identityQuality"]}\nHaber adayı: {matches[0]["title"]}\n{matches[0]["url"]}\nOlay zamanı ve nedensellik teyitsiz.'
+        return f'{name} · {ctx["identityQuality"]}\nSon 24 saat taramasında eşleşen haber adayı bulunamadı.'
     result,_=research(symbol,now)
     return 'Haber araştırması: '+result
 
 
 def rapid_technical(symbol,now):
     import atlas_radar as radar
-    import atlas_outlook
+    import atlas_outlook, atlas_quality
     lines=['Teknik görünüm · Gate vadeli · kapanmış mumlar']
-    valid=[]
+    valid={}
     for n in (15,60,240):
         label=atlas_outlook.LABEL[n]
         try:
-            end=int((time.time()-3)//(60*n))*60*n
-            fs,_=radar.closed_bars(radar.F,symbol,n,end)
-            f=fs[-1]
+            f,source=atlas_quality.frame(symbol,n,time.time())
             if not atlas_outlook.valid(f,n,time.time()):raise ValueError('stale')
             direction={1:'↑',-1:'↓',0:'yatay'}.get(f['trend'],'?')
-            lines.append(f"{label} {direction} · RSI {f['rsi']:.1f} · D {f['support']:.7g} / R {f['resistance']:.7g}")
+            lines.append(f"{label} {direction} · RSI {f['rsi']:.1f} · D {f['support']:.7g} / R {f['resistance']:.7g}"+(' · '+source if source!='Gate native' else ''))
             if n==15:
                 if f.get('bb'):
                     lines.append('15 dk BB '+'–'.join(f'{x:.7g}' for x in f['bb']))
@@ -309,14 +317,17 @@ def rapid_technical(symbol,now):
                     lines.append('15 dk Fib aralık seviyeleri: '+ ' / '.join(f'{x:.7g}' for x in f['fib']))
                 if f.get('bos') or f.get('choch'):
                     lines.append('15 dk yapı kırılımı '+('↑' if (f.get('choch') or f['bos'])>0 else '↓'))
-            valid.append(f)
+            valid[n]=f
         except Exception as exc:
             lines.append(label+' · veri alınamadı ('+radar.layers.failure(exc)+')')
-    if len(valid)==3:
-        f=valid[0]
+    if 60 in valid and 240 in valid:
+        a,b=valid[60]['trend'],valid[240]['trend']
+        lines.append('Üst vadeler '+('alım yönlü.' if a==b==1 else 'satış yönlü.' if a==b==-1 else 'karışık; ortak yön yok.'))
+    if 15 in valid:
+        f=valid[15]
         lines.append(f"15 dk izlenecek koşullar: {f['resistance']:.7g} üstü kapanış ve geri test; {f['support']:.7g} altı kapanış ve başarısız geri test. Teyit gelmeden yön kesin değil.")
     else:
-        lines.append('Eksik vadeler nedeniyle ortak yön yorumu yapılmadı.')
+        lines.append('15 dk giriş teyidi yok; eksik veriyle işlem bölgesi verilmedi.')
     return '\n'.join(lines)
 
 
@@ -400,6 +411,58 @@ def catalyst_scan(box,events,active,send,now):
         catalyst_health['delivered']=catalyst_health.get('delivered',0)+1
 
 
+def selected_scan(box,symbol,fetch,send,now,market_row,classes,has_catalyst=False):
+    """Research first, send one material observation, with persistent hourly limits."""
+    import atlas_quality as quality
+    import atlas_agent
+    if not re.fullmatch('[A-Z0-9]{1,24}_USDT',symbol):
+        return
+    ctx=atlas_agent.context(symbol,now)
+    if not quality.crypto_contract(symbol,classes,spot=bool(market_row.get('spot')),mapped=bool(ctx.get('id'))):
+        rapid_health['filteredAsset']=rapid_health.get('filteredAsset',0)+1
+        return
+    if not quality.liquid(market_row.get('future',{})):
+        rapid_health['filteredLiquidity']=rapid_health.get('filteredLiquidity',0)+1
+        return
+    with box.db() as db:
+        prior=db.execute('SELECT ts FROM rapid_movement WHERE symbol=?',(symbol,)).fetchone()
+        recent=db.execute('SELECT COUNT(*) FROM rapid_movement WHERE ts>?',(now-3600,)).fetchone()[0]
+    if (prior and now-prior[0]<3600) or recent>=4:
+        return
+    rows=fetch(symbol)
+    hits=[rapid_detect(rows,now,thresholds=(spec,)) for spec in quality.thresholds(has_catalyst)]
+    hits=[hit for hit in hits if quality.meaningful(hit,has_catalyst)]
+    if not hits:
+        rapid_health['filteredSmall']=rapid_health.get('filteredSmall',0)+1
+        return
+    _,n,price,change,ratio=max(hits,key=lambda h:abs(h[3]))
+    if not ctx.get('id') and market_row.get('spot'):
+        try:ctx=quality.gate_identity(symbol)
+        except Exception:ctx={}
+    name=(ctx.get('profile') or {}).get('name') or ''
+    technical=rapid_technical(symbol,time.time())
+    try:news=rapid_context(symbol,box,time.time(),ctx)
+    except Exception as exc:
+        from atlas_listing_radar import error_label
+        news='Haber araştırması başarısız ('+error_label(exc)+').'
+    if time.time()-now>120:
+        rapid_health['researchState']='expired before delivery'
+        return
+    side='YÜKSELİŞ' if change>0 else 'SERT DÜŞÜŞ'
+    text=(f"🔎 {side} RADARI · {symbol}"+(f" · {name}" if name else '')+
+          f"\n{n} dk kapanmış hareket %{change:+.2f} · {price:.8g} USDT · hacim {ratio:.2f}×"+
+          f"\n24s vadeli hacim {market_row['future']['volume']:,.0f} USDT"+
+          '\n\n'+technical+'\n\n'+news+
+          '\n\nAraştırma bildirimi; işlem sinyali değildir.')
+    receipt=send(text)
+    if not isinstance(receipt,dict) or type(receipt.get('message_id'))!=int or receipt['message_id']<=0:
+        raise RuntimeError('Telegram receipt missing')
+    with box.db() as db:
+        db.execute('INSERT OR REPLACE INTO rapid_movement VALUES (?,?)',(symbol,now))
+    rapid_health.update(lastDelivery=time.time(),researchState='delivered',lastResearch=time.time())
+    rapid_health['delivered']=rapid_health.get('delivered',0)+1
+
+
 def rapid_worker(box, stop, token, chat):
     """Bounded independent rapid scanner. No dependency on the 30m signal gate."""
     from collections import deque
@@ -426,7 +489,7 @@ def rapid_worker(box, stop, token, chat):
     def deliver(mid,text):
         return atlas_telegram.api(token,'sendMessage',chat_id=chat,text=text,reply_parameters={'message_id':mid,'allow_sending_without_reply':True},disable_web_page_preview=True)
 
-    Thread(target=rapid_enrich,args=(jobs,stop,deliver,box),daemon=True).start()
+    # Production now sends the single completed research message via selected_scan.
     while not stop.is_set():
         now=time.time()
         try:
@@ -450,7 +513,8 @@ def rapid_worker(box, stop, token, chat):
                 history.append(current)
                 last_stamp=stamp
             # News candidates get watched even before their first rapid quote change.
-            for symbol,(published,_,_) in targets(box,atlas_catalyst.events,now,active).items():
+            event_targets=targets(box,atlas_catalyst.events,now,active)
+            for symbol,(published,_,_) in event_targets.items():
                 if symbol not in CORE and published and 0<=now-published<900:
                     candidates.setdefault(symbol,(now,1))
             candidates={s:v for s,v in candidates.items() if s in active and 0<=now-v[0]<180}
@@ -469,7 +533,13 @@ def rapid_worker(box, stop, token, chat):
                     attempts.append(tick)
                     rapid_health['lastAttempt']=tick
                     try:
-                        rapid_scan(box,symbol,fetch,send,tick,jobs)
+                        ut,pool=atlas_radar.universe
+                        ct,classes=atlas_radar.contract_types
+                        if not (0<=tick-ut<120 and 0<=tick-ct<120):
+                            rapid_health['state']='market metadata stale'
+                            continue
+                        selected_scan(box,symbol,fetch,send,tick,pool.get(symbol,{}),classes,
+                                      bool(event_targets.get(symbol,(0,))[0]))
                         rapid_health['lastCheckOK']=time.time()
                         rapid_health.pop('error',None)
                     except Exception as exc:
