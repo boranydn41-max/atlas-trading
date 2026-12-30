@@ -326,13 +326,15 @@ import threading
 universe=(0,{})
 contract_index=(0,set())
 contract_types=(0,{})
+research_contracts=(0,{})
+research_tickers=(0,{})
 movement_quotes=(0,{})
 scan_lock=threading.Lock()
 tracking={}
 traffic=Counter()
 
 def wide(status,err):
-    global universe, movement_quotes
+    global universe, movement_quotes, research_tickers
     old={}
     cycles=0
     while True:
@@ -344,6 +346,8 @@ def wide(status,err):
                 except Exception as e:errors[base]=err(e);return []
             spot,futures=tick(S),tick(F)
             rejected=[]
+            if futures:
+                research_tickers=(time.time(),{z['contract']:z for z in futures if isinstance(z,dict) and z.get('contract')})
             checked,active=contract_index
             verified=bool(active) and 0<=time.time()-checked<150
             if verified:
