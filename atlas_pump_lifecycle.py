@@ -35,7 +35,7 @@ def candidates(contracts,tickers,previous=None):
             out.append(dict(symbol=s,price=price,day=day,high=high,low=low,span=span,volume=vol,
                             spread=100*(ask/bid-1),pre=pre,jump=jump,kind=kind))
         except (TypeError,ValueError,KeyError,ZeroDivisionError):continue
-    return sorted(out,key=lambda x:(-(x['jump']>=3),-max(x['day'],x['span']),x['symbol']))
+    return sorted(out,key=lambda x:(-(x['day']>=100 or x['span']>=150),-max(x['day'],x['span']),x['symbol']))
 
 def closed(rows,n,now):
     step=n*60
@@ -83,7 +83,7 @@ def reversal(rows,n,now,observed_high):
 def phase(x,previous_day=None):
     # A 24-hour gain is not represented as a fresh 1-minute pump.
     if x['day']>=100 or x['span']>=150:return 'extreme'
-    if x['day']>=30 or x['jump']>=3:return 'building'
+    if x['day']>=30 or (x['jump']>=5 and (x['pre'] or x['day']>=10)):return 'building'
     return None
 
 def init(box):
@@ -94,6 +94,8 @@ def send_stage(box,x,stage,send,now,setup=None):
     s=x['symbol']
     with box.db() as db:
         seen=db.execute('SELECT ts FROM pump_lifecycle WHERE symbol=? AND stage=?',(s,stage)).fetchone()
+        recent=db.execute('SELECT COUNT(*) FROM pump_lifecycle WHERE stage=? AND ts>?',(stage,now-3600)).fetchone()[0]
+    if stage=='building' and recent>=3:return False
     if seen and 0<=now-seen[0]<21600:return False
     label='ÖN PİYASA · ' if x['pre'] else ''
     if stage=='short_retest':
@@ -110,6 +112,7 @@ def send_stage(box,x,stage,send,now,setup=None):
               f"24s işlem hacmi {x['volume']:,.0f} USDT · spread %{x['spread']:.2f}\n"
               "Hareketin nedeni teyitsiz. Kırılım ve başarısız retest ayrı izleniyor; "
               "tek başına yükseliş short gerekçesi değildir.")
+    if not x['kind']:text+='\nVarlık sınıfı borsa metadata alanında belirtilmemiş.'
     if x['pre']:text+='\nÖn piyasa: fiyat, likidite ve dönüşüm riski yüksek; normal paper girişlerinden ayrı.'
     if x['spread']>.6:text+='\nGeniş spread: işlem kalitesi teyitsiz.'
     receipt=send(text)
