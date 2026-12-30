@@ -325,6 +325,7 @@ def rank(rows,now):
 import threading
 universe=(0,{})
 contract_index=(0,set())
+contract_types=(0,{})
 movement_quotes=(0,{})
 scan_lock=threading.Lock()
 tracking={}
