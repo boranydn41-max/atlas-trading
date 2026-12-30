@@ -6,8 +6,8 @@ import atlas_radar as radar, atlas_telegram
 import market,storage,atlas_feed as feed,atlas_wire as wire
 from atlas_core import *
 
-VERSION='5.4'
-BUILD='intelligence-5.4-context'
+VERSION='5.5'
+BUILD='intelligence-5.5-selective-research'
 STARTED=time.time()
 IDENTITY=dict(build=BUILD,pid=os.getpid(),ppid=os.getppid(),version=VERSION,started=STARTED)
 
@@ -53,6 +53,7 @@ def contracts():
         try:
             raw=market.get('contracts',decimal=True)
             active,checks=select_contracts(raw,time.time())
+            radar.contract_types=(time.time(),{m['name']:m.get('contract_type') for m in raw if m.get('name')})
             radar.contract_index=(time.time(),{m['name'] for m in raw if m.get('status')=='trading'
                 and m.get('name','').endswith('_USDT') and m.get('type')=='direct'
                 and not m.get('in_delisting') and not m.get('is_pre_market')})
