@@ -130,7 +130,7 @@ def research(symbol, now, blocked_until=0):
         except Exception as exc:
             if getattr(exc, 'code', None) in (401,403,429):
                 blocked_until = now + 300
-            return f'{name} · GDELT taraması tamamlanamadı.', blocked_until
+            return f'{name} · GDELT taraması tamamlanamadı ({type(exc).__name__}{" HTTP "+str(exc.code) if getattr(exc,"code",None) else ""}).', blocked_until
     if not items:
         return f'{name} · GDELT son 24 saat sonuçlarında proje adıyla eşleşen başlık bulunamadı.', blocked_until
     item = items[0]
@@ -274,7 +274,7 @@ def rapid_context(symbol,box,now,identity=None):
         return 'Haber eşleşmeleri (nedensellik teyitsiz):\n'+'\n'.join(lines)
     ctx=atlas_agent.context(symbol,now) or identity or {}
     if not ctx.get('id'):
-        return 'Haber: Borsa kayıtlarında eşleşme yok; varlık kimliği doğrulanamadı.'
+        return 'Haber: Borsa kayıtlarında eşleşme yok; token kimliği henüz doğrulanamadı.'
     web=ctx.get('web') or {}
     if not web.get('ok') and atlas_tavily.enabled():
         web=atlas_tavily.research(symbol,ctx,'auto') or {}
@@ -451,7 +451,7 @@ def selected_scan(box,symbol,fetch,send,now,market_row,classes,has_catalyst=Fals
     side='YÜKSELİŞ' if change>0 else 'SERT DÜŞÜŞ'
     text=(f"🔎 {side} RADARI · {symbol}"+(f" · {name}" if name else '')+
           f"\n{n} dk kapanmış hareket %{change:+.2f} · {price:.8g} USDT · hacim {ratio:.2f}×"+
-          f"\n24s vadeli hacim {market_row['future']['volume']:,.0f} USDT"+
+          f"\n24s vadeli hacim {float(market_row['future']['volume']):,.0f} USDT"+
           '\n\n'+technical+'\n\n'+news+
           '\n\nAraştırma bildirimi; işlem sinyali değildir.')
     receipt=send(text)
