@@ -10,6 +10,9 @@ def main():
     elif not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{25,}",os.getenv("ATLAS_TG_TOKEN", "").strip()) or not os.getenv("ATLAS_TG_CHAT", "").strip().isdecimal():
         print("CONFIG REQUIRED: ATLAS_TG_TOKEN and ATLAS_TG_CHAT (runtime secrets)",flush=True)
         return 2
+    # Keep legacy radar, commands and listing workers off this Telegram channel.
+    token = os.environ.pop('ATLAS_TG_TOKEN', '').strip()
+    chat = os.environ.pop('ATLAS_TG_CHAT', '').strip()
     os.environ['ATLAS_AI']='0'
     # The optional TV listener defaults to loopback.
     data=Path(os.getenv('ATLAS_DATA_DIR','/data'))
@@ -31,6 +34,10 @@ def main():
         Path('runtime/atlas.stop').unlink(missing_ok=True)
         print('ATLAS intelligence-5.3-web | PAPER | worker started; no live orders',flush=True)
         threading.Thread(target=report,daemon=True).start()
+        if token and chat:
+            import prop_alerts
+            threading.Thread(target=prop_alerts.worker,args=(token,chat),daemon=True).start()
+            print('PROP | 5m Telegram alerts enabled',flush=True)
         listing_stop=threading.Event()
         listing_threads=[]
         if os.getenv('ATLAS_LISTING_RADAR','1')=='1':
@@ -48,3 +55,4 @@ def main():
             atlas_log.event('stop')
     return 0
 if __name__=='__main__':sys.exit(main())
+
