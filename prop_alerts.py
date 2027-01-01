@@ -61,6 +61,13 @@ def signals(p):
     a,b,c = p[-3:]
     prev,brk,confirm = [indicators(p[:i]) for i in (-2,-1,None)]
     result = []
+    # Freeze the pre-break range. Ignore consecutive new highs/lows.
+    history = p[-22:-2]
+    high, low = max(history), min(history)
+    if a <= max(p[-23:-3]) and min(b,c) > high:
+        result.append(f'Piyasa yapısı: 20 mumluk direnç aşıldı ({high:.9g})')
+    if a >= min(p[-23:-3]) and max(b,c) < low:
+        result.append(f'Piyasa yapısı: 20 mumluk destek kırıldı ({low:.9g})')
     if a<=prev[0] and b>brk[0] and c>confirm[0]:
         result.append('EMA20 yukarı kırıldı')
     if a>=prev[0] and b<brk[0] and c<confirm[0]:
